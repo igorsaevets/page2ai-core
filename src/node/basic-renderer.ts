@@ -901,6 +901,7 @@ const renderNode = (
     for (const pre of outerPres(el, opts)) renderCodeBlock(pre, out, opts);
     return;
   }
+  if (isCodeFrameSrLabel(el)) return;
 
   if (/^H[1-6]$/.test(tag)) {
     const level = Number(tag.slice(1));
@@ -938,6 +939,7 @@ const renderNode = (
   }
 
   if (tag === 'A') {
+    if (isHeadingSelfLink(el, opts)) return;
     const rawHref = absUrl(el.getAttribute('href') || '', opts.baseUrl);
     const href = isSafeHref(rawHref) ? rawHref : '';
     const text = linkText(el, opts, href, capturedPanelEls);
@@ -1487,6 +1489,80 @@ const isHiddenEl = (el: Element, opts: RenderOpts): boolean => hiddenKind(el, op
 const underHiddenAttr = (el: Element, opts: RenderOpts): boolean =>
   !opts.includeHidden && (el.hasAttribute('hidden') || isClosedDialog(el));
 
+// A heading's self-link (P2A-095): a link to the heading it stands in or beside, which docs frameworks add so a reader
+// can copy the section's address. What it holds is decoration that a browser shows as an icon on hover, or not at all:
+// Starlight's «Section titled “…”» in an sr-only span (clipped to 1 px, for screen readers), the zero-width space of
+// Docusaurus and VitePress, the `¶` of MkDocs and Sphinx, a `#`. 0.4.28 wrote each as a link after the heading's text
+// or on a line under it. Core has no CSS, so the sign is the link's target and place, not a class name: its href is a
+// fragment (`#id`) naming the heading (the heading's id, the link's own id or name, an empty anchor element right before
+// the heading, or the section or wrapper the heading opens: Sphinx puts the id on <section>, often after a label's empty
+// span), and the link is inside the heading beside words of the heading's own,
+// or it is the heading's next or previous element (the wrappers of Starlight and GitHub). A link that holds all of the
+// heading's words (Fumadocs, rehype-autolink-headings' «wrap») is the heading itself and is written as before; so is a
+// link to another place («Back to top», a table of contents in the content).
+const HEADING_TAG_RE = /^H[1-6]$/;
+const isHeadingSelfLink = (a: Element, opts: RenderOpts): boolean => {
+  const href = (a.getAttribute('href') || '').trim();
+  if (href.length < 2 || href[0] !== '#') return false;
+  const frag = href.slice(1);
+  let decoded = frag;
+  try { decoded = decodeURIComponent(frag); } catch { /* a malformed escape: compare the fragment as written */ }
+  const names = (id: string | null): boolean => !!id && (id === frag || id === decoded);
+  let heading = a.closest('h1, h2, h3, h4, h5, h6');
+  const inside = !!heading;
+  if (!heading) {
+    const prev = a.previousElementSibling;
+    const next = a.nextElementSibling;
+    heading = prev && HEADING_TAG_RE.test(prev.tagName) ? prev : next && HEADING_TAG_RE.test(next.tagName) ? next : null;
+  }
+  if (!heading) return false;
+  let target = names(heading.getAttribute('id')) || names(a.getAttribute('id')) || names(a.getAttribute('name'));
+  for (let e: Element = heading, up = 0; !target && up < 3; up++) {
+    // Empty elements right before e are anchor targets: Postmark's `<span id="…"></span><h2>`, the span of a Sphinx
+    // label between `<section id>` and its heading. Anything else before e means e does not open its parent.
+    let opensParent = true;
+    for (let s = e.previousElementSibling; s && !target; s = s.previousElementSibling) {
+      if (!isEmptyMark(s)) { opensParent = false; break; }
+      target = names(s.getAttribute('id')) || names(s.getAttribute('name'));
+    }
+    const p = e.parentElement;
+    if (target || !opensParent || !p) break;
+    target = names(p.getAttribute('id'));
+    e = p;
+  }
+  // The heading keeps words of its own without the link, or the link is its text (`inside` only tells where to look).
+  return target && wordsBeside(heading, inside ? a : null, opts);
+};
+// An element that shows nothing: no text and nothing drawn (an `<a name>` or `<span id>` left as an anchor target).
+const DRAWN_TAGS = 'img, picture, svg, video, audio, iframe, canvas, object, embed, input, select, textarea, hr';
+const isEmptyMark = (e: Element): boolean =>
+  !/\S/.test(e.textContent || '') && !e.matches(DRAWN_TAGS) && !e.querySelector(DRAWN_TAGS);
+// Letters or digits in box outside the element skip, buttons, skipped and hidden elements left out: a button's label
+// («Copy Anchor Link» beside a heading's linked text, button-labels.test.ts) is a control, not the heading's words.
+const wordsBeside = (box: Element, skip: Element | null, opts: RenderOpts): boolean => {
+  const walk = (n: Node): boolean => {
+    if (n === skip) return false;
+    if (n.nodeType === 3 /* TEXT_NODE */) return /[\p{L}\p{N}]/u.test(n.textContent || '');
+    if (n.nodeType !== 1 /* ELEMENT_NODE */) return false;
+    const e = n as Element;
+    if (e.tagName === 'BUTTON' || SKIP_TAGS.has(e.tagName) || underHiddenAttr(e, opts) || isStyleHidden(e)) return false;
+    return [...e.childNodes].some(walk);
+  };
+  return [...box.childNodes].some(walk);
+};
+
+// Expressive Code names a terminal frame for screen readers: «Terminal window» in an sr-only span of the frame's
+// <figcaption>, beside the title span (empty when the frame has no title). 0.4.28 wrote it as a paragraph over the code
+// (P2A-095, T299: 4 on page2ai.net/mcp/). Text in a visually hidden utility class inside the caption of a figure that
+// holds code is that kind of label: the fence's language says what it says. Core has no CSS, so here the class is the
+// sign, and only here: elsewhere such text can be the only name a reader gets (an icon link's name, a table caption).
+const VISUALLY_HIDDEN_CLASS_RE = /(?:^|\s)(?:sr-only|visually-hidden|visuallyhidden|screen-reader-text|screen-reader-only)(?=\s|$)/;
+const isCodeFrameSrLabel = (el: Element): boolean => {
+  if (!VISUALLY_HIDDEN_CLASS_RE.test(el.getAttribute('class') || '')) return false;
+  const fig = el.closest('figcaption')?.parentElement;
+  return !!fig && fig.tagName === 'FIGURE' && !!fig.querySelector('pre');
+};
+
 // The <pre> elements of a block, outermost only, without those in a hidden list item, row, cell or other entry of a
 // structure: such an entry is left out whole wherever it stands (T124 panel: codex, `<div hidden><ul><li hidden><pre>`
 // printed the code that the same <li hidden> outside a hidden block drops).
@@ -1567,6 +1643,8 @@ const nameText = (el: Element, opts: RenderOpts): string => {
     const e = n as Element;
     const tag = e.tagName.toUpperCase();
     if (underHiddenAttr(e, opts) || (svg ? SVG_UNDRAWN.test(tag) : SKIP_TAGS.has(tag) && tag !== 'SVG')) return;
+    // A heading's self-link is not part of the heading's name, so the walk's page-title match compares without it.
+    if (tag === 'A' && isHeadingSelfLink(e, opts)) return;
     for (const c of e.childNodes) walk(c, svg || tag === 'SVG');
   };
   for (const c of el.childNodes) walk(c, false);
@@ -1726,6 +1804,7 @@ const renderInlineNodes = (nodes: Node[], opts: RenderOpts, excludeEls?: Element
     // attribute hides from screen readers, not from the screen. `hidden` hides from both (isHiddenEl).
     const hidden = hiddenKind(c, opts);
     if (SKIP_TAGS.has(tag) || hidden === 'hidden' || isControlButton(c, opts) || (opts.inButton && isAriaHidden(c))) continue;
+    if (isCodeFrameSrLabel(c) || (tag === 'A' && isHeadingSelfLink(c, opts))) continue;
     // A panel the second walk writes where it stands, inside a run, is written once too (P2A-050).
     if (inPlacePanels.has(c)) {
       if (printedPanels.has(c)) continue;
