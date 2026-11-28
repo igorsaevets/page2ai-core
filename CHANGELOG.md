@@ -2,6 +2,33 @@
 
 All notable changes to `@page2ai/core`.
 
+## 0.4.29
+
+P2A-095 (Starlight's screen-reader text «Section titled …» after every heading; found T298 on expressive-code.com, fixed
+T312).
+
+- **A heading's self-link is left out (P2A-095).** Docs frameworks put a link to the heading inside or beside it, so a
+  reader can copy the section's address; a browser shows an icon on hover or nothing. 0.4.28 wrote it out: Starlight's
+  screen-reader label as a line under every heading (`[Section titled “Key findings”](…#key-findings)`), the
+  zero-width-space link of Docusaurus and VitePress and the `¶` of MkDocs and Sphinx glued to the heading
+  (`## Install[​](…#install)`), Mintlify's icon link before the heading's text. Core has no CSS, so the sign is the
+  link's target and place, not a class: its href is a `#fragment` naming the heading (its id, the link's own id or name,
+  an empty anchor element right before it, or the section or wrapper the heading opens), and the link is inside the
+  heading beside words of the heading's own, or it is the heading's next or previous element. A link that holds all of
+  the heading's text (Fumadocs, rehype-autolink-headings' «wrap») is the heading and stays, and so does a link to
+  another place («Back to top», a table of contents in the text). The page-title match compares the `<h1>` without its
+  self-link, so such an `<h1>` no longer repeats the title.
+- **Expressive Code's «Terminal window» label is left out.** Text in a visually hidden utility class (`sr-only`,
+  `visually-hidden`, `visuallyhidden`, `screen-reader-text`, `screen-reader-only`) inside the `<figcaption>` of a figure
+  that holds code, in any language (the label is translatable). Elsewhere such text stays: it can be the only name a
+  reader gets (an icon link's name, a table caption).
+- Measured before the release, the same saved bytes through npm 0.4.28 and this build: 1,342 pages, 40 changed, every
+  changed line one of the expected kinds (238 link lines under headings, 374 links in heading lines, 28 «Terminal
+  window»), and headings, code fences, table rows and list items equal on every page. What the new build still writes
+  in heading lines are links to other places (a comment form, a forum post, `#` toggles) and one «Terminal window» inside
+  a code sample. trafilatura's 960 labelled pages: none changed. 33 shapes from the frameworks' markup: 0.4.28 fails 13,
+  this build none; the new tests fail 16 of 25 on 0.4.28.
+
 ## 0.4.28
 
 P2A-094 (two blank lines in a row inside a code block came out as one; found T298 by a source mutant, fixed T307).
