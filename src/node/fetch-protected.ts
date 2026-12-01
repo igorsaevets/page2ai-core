@@ -5,7 +5,11 @@
 //   an internal address
 // - Redirects followed MANUALLY (redirect: 'manual', max 10 hops) so an
 //   internal target is rejected before the request is made, not after
-// - AbortController timeout (default 15s, covers the whole redirect chain)
+// - robots.txt (RFC 9309, robots-txt.ts): the robots.txt of every origin a page request goes to is read (cached
+//   per origin) before the request, and a path it disallows for Page2AI is not requested (RobotsTxtError); its
+//   Crawl-delay spaces requests to the entry host, waiting at most CRAWL_DELAY_MAX_WAIT_MS
+// - AbortController timeout (default 15s, covers the whole redirect chain; it starts at the first request, after
+//   the robots.txt read and the host's wait)
 // - Response size cap (default 10MB) — abort if body exceeds
 // - Strips UTF-8 BOM from response text
 // - Basic content-type guard: text/html, application/xhtml+xml, text/markdown, text/x-markdown
@@ -62,6 +66,18 @@ import {
   type TlsFailure,
 } from './tls-chain.js';
 import { CORE_VERSION } from '../shared/constants.js';
+import {
+  ROBOTS_PARSE_LIMIT,
+  ROBOTS_RETRY_TTL_MS,
+  ROBOTS_TTL_MS,
+  _robotsTxtCheck,
+  evaluateRobots,
+  parseRobotsTxt,
+  robotsStateFor,
+  type RobotsDecision,
+  type RobotsRule,
+  type RobotsState,
+} from './robots-txt.js';
 
 export interface FetchProtectedOptions extends FetchPolicyOptions {
   timeoutMs?: number;
@@ -130,9 +146,12 @@ export const isTlsNegotiationFailure = (err: unknown): boolean => {
 };
 
 export class FetchProtectionError extends Error {
+  /** The message without its `fetch-protected:` prefix and url suffix. */
+  public readonly reason: string;
   constructor(reason: string, public readonly url: string) {
     super(`fetch-protected: ${reason} (url: ${url})`);
     this.name = 'FetchProtectionError';
+    this.reason = reason;
   }
 }
 
@@ -142,6 +161,37 @@ export class TlsCertificateError extends FetchProtectionError {
     super(describeTlsFailure(failure, host, note), url);
     this.name = 'TlsCertificateError';
     Object.defineProperty(this, 'cause', { value: cause, enumerable: false, writable: true, configurable: true });
+  }
+}
+
+/** Why robots.txt kept a page from being requested; `target` is the refused path and query. */
+export type RobotsRefusal =
+  | { kind: 'disallowed'; robotsUrl: string; target: string; agent: string; rule: RobotsRule }
+  | { kind: 'unreachable'; robotsUrl: string; target: string; reason: string }
+  | { kind: 'crawl-delay'; robotsUrl: string; target: string; agent: string; crawlDelaySeconds: number; retryAfterMs: number };
+
+const describeRobotsRefusal = (r: RobotsRefusal): string => {
+  const site = new URL(r.robotsUrl).origin;
+  if (r.kind === 'disallowed') {
+    return `robots.txt of ${site} disallows ${r.target} for Page2AI: group "User-agent: ${r.agent}", rule ` +
+      `"${r.rule.allow ? 'Allow' : 'Disallow'}: ${r.rule.path}" (line ${r.rule.line}); the page was not requested (RFC 9309)`;
+  }
+  if (r.kind === 'unreachable') {
+    return `robots.txt of ${site} could not be read (${r.reason}), and RFC 9309 reads a robots.txt that cannot be ` +
+      `read as disallowing the whole site, so ${r.target} was not requested; the answer is kept for ` +
+      `${ROBOTS_RETRY_TTL_MS / 60000} minutes`;
+  }
+  const s = Math.ceil(r.retryAfterMs / 1000);
+  return `robots.txt of ${site} asks for ${r.crawlDelaySeconds} s between requests (Crawl-delay, group "User-agent: ` +
+    `${r.agent}"), and the requests already made leave the next free start ${s} s away, longer than the ` +
+    `${CRAWL_DELAY_MAX_WAIT_MS / 1000} s Page2AI waits; ${r.target} was not requested, and a request ${s} s from now keeps the delay`;
+};
+
+/** robots.txt (RFC 9309) kept the page from being requested (robots-txt.ts). */
+export class RobotsTxtError extends FetchProtectionError {
+  constructor(public readonly refusal: RobotsRefusal, url: string) {
+    super(describeRobotsRefusal(refusal), url);
+    this.name = 'RobotsTxtError';
   }
 }
 
@@ -221,27 +271,40 @@ export const _createPinnedAgent = createPinnedAgent;
 // The Map survives across tool calls because the MCP server is a long-running
 // process. Redirect hops within one fetchProtected call are not throttled
 // against each other — only the entry-point host is rate-limited.
+// Each request books its start before it waits, so concurrent requests to one host queue instead of all
+// starting after the same wait. The interval is one second, or the Crawl-delay of the entry URL's robots.txt
+// when that is longer; a request that would wait more than CRAWL_DELAY_MAX_WAIT_MS for a Crawl-delay is
+// refused, never sent early.
 const hostLastFetch = new Map<string, number>();
 const HOST_MIN_INTERVAL_MS = 1000;
 const HOST_MAP_CAP = 200;
+/** The longest wait for a site's Crawl-delay; past it the request is refused (RobotsTxtError, `crawl-delay`). */
+export const CRAWL_DELAY_MAX_WAIT_MS = 10_000;
 
-export const _waitForHost = async (host: string): Promise<void> => {
-  const now = Date.now();
+/** How long a request to `host` must wait to keep `intervalMs` after the last booked start (0: none). */
+const hostWaitMs = (host: string, intervalMs: number): number => {
   const last = hostLastFetch.get(host);
-  if (last !== undefined) {
-    const elapsed = now - last;
-    if (elapsed < HOST_MIN_INTERVAL_MS) {
-      const delay = HOST_MIN_INTERVAL_MS - elapsed + Math.random() * 500;
-      await new Promise((resolve) => setTimeout(resolve, delay));
-    }
-  }
-  hostLastFetch.set(host, Date.now());
+  return last === undefined ? 0 : Math.max(0, last + intervalMs - Date.now());
+};
+
+/** Books the host's next start: now plus the wait, with up to 500 ms of jitter when there is a wait. */
+const bookHost = (host: string, waitMs: number): number => {
+  const wait = waitMs > 0 ? waitMs + Math.random() * 500 : 0;
+  hostLastFetch.set(host, Date.now() + wait);
   if (hostLastFetch.size > HOST_MAP_CAP) {
     const oldest = [...hostLastFetch.entries()]
       .sort((a, b) => a[1] - b[1])
       .slice(0, hostLastFetch.size - HOST_MAP_CAP);
     for (const [k] of oldest) hostLastFetch.delete(k);
   }
+  return wait;
+};
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+export const _waitForHost = async (host: string, intervalMs: number = HOST_MIN_INTERVAL_MS): Promise<void> => {
+  const wait = bookHost(host, hostWaitMs(host, intervalMs));
+  if (wait > 0) await sleep(wait);
 };
 
 export const _resetHostThrottle = (): void => { hostLastFetch.clear(); };
@@ -259,12 +322,106 @@ const errorText = (e: unknown): string => {
   return typeof code === 'string' ? code : e instanceof Error ? e.message : String(e);
 };
 
-// The fetch itself, returning bytes. `completeChains` is false for an issuer download (tls-chain.ts), so that a
-// chain completion never starts another one.
+// What a request is for. A page is checked against the robots.txt of every origin it goes to and throttled
+// per host. An issuer download (tls-chain.ts) is throttled and starts no chain completion of its own. A
+// robots.txt request is neither checked nor throttled, returns any final status instead of throwing, and keeps
+// at most ROBOTS_PARSE_LIMIT bytes.
+type FetchMode = 'page' | 'issuer' | 'robots';
+
+const ROBOTS_TIMEOUT_MS = 8000;
+/** A robots.txt the site refused us (4xx other than 404, 410, 429): asked for again after an hour. */
+const ROBOTS_REFUSED_TTL_MS = 60 * 60 * 1000;
+
+const isAbortError = (e: unknown): boolean => e instanceof Error && e.name === 'AbortError';
+
+const robotsFailureText = (e: unknown): string => {
+  if (isAbortError(e)) return `no answer within ${ROBOTS_TIMEOUT_MS / 1000} s`;
+  if (e instanceof FetchProtectionError) return e.reason;
+  const cause = (e as { cause?: { code?: unknown } }).cause?.code;
+  return typeof cause === 'string' ? cause : errorText(e);
+};
+
+// One robots.txt request and what it comes to (RFC 9309 2.3.1).
+const loadRobotsTxt = async (
+  robotsUrl: string,
+  opts: FetchProtectedOptions,
+  signal: AbortSignal,
+): Promise<RobotsState> => {
+  try {
+    const r = await fetchProtectedRaw(robotsUrl, {
+      timeoutMs: ROBOTS_TIMEOUT_MS,
+      maxBytes: ROBOTS_PARSE_LIMIT,
+      acceptContentTypes: ANY_CONTENT_TYPE,
+      userAgent: opts.userAgent,
+      signal,
+      allowedPorts: opts.allowedPorts,
+      extraBlockedIps: opts.extraBlockedIps,
+    }, 'robots');
+    const status = r.statusCode;
+    if (status >= 200 && status < 300) {
+      return { kind: 'rules', robots: parseRobotsTxt(r.body.toString('utf-8')), ttlMs: ROBOTS_TTL_MS };
+    }
+    // 2.3.1.4: a server error means complete disallow. 429 too, as Google reads it: it treats every 4xx
+    // "except 429" as no robots.txt (https://developers.google.com/crawling/docs/robots-txt/robots-txt-spec).
+    if (status === 429 || status >= 500) {
+      return { kind: 'unreachable', reason: `status ${status}`, ttlMs: ROBOTS_RETRY_TTL_MS };
+    }
+    // 2.3.1.3: any other status means no rules apply.
+    const ttlMs = status === 404 || status === 410 ? ROBOTS_TTL_MS : ROBOTS_REFUSED_TTL_MS;
+    return { kind: 'none', reason: `status ${status}`, ttlMs };
+  } catch (e) {
+    if (signal.aborted) throw e;
+    // The page's own request would fail on the same certificate, and names it.
+    if (e instanceof TlsCertificateError) throw e;
+    // A redirect loop, a broken redirect or one to an address the guard never opens: the rules cannot be had,
+    // so none apply (2.3.1.2; Google reads such a chain as a 404). A name that does not resolve is unreachable.
+    if (e instanceof FetchProtectionError && /redirect|blocked by SSRF guard|response body is null/.test(e.reason) &&
+        !/DNS (?:resolution failed|returned no addresses)/.test(e.reason)) {
+      return { kind: 'none', reason: e.reason, ttlMs: ROBOTS_RETRY_TTL_MS };
+    }
+    return { kind: 'unreachable', reason: robotsFailureText(e), ttlMs: ROBOTS_RETRY_TTL_MS };
+  }
+};
+
+// The robots.txt of `target`'s origin, read or cached. Throws RobotsTxtError when it keeps the page from being
+// requested; otherwise returns its decision (for the Crawl-delay) or nothing when no rules apply.
+const checkRobotsTxt = async (
+  target: URL,
+  rawUrl: string,
+  opts: FetchProtectedOptions,
+  signal: AbortSignal,
+): Promise<{ robotsUrl: string; decision?: RobotsDecision }> => {
+  const robotsUrl = `${target.origin}/robots.txt`;
+  const path = target.pathname + target.search;
+  if (path === '/robots.txt') return { robotsUrl };
+  const load = (): Promise<RobotsState> => loadRobotsTxt(robotsUrl, opts, signal);
+  let state: RobotsState;
+  try {
+    state = await robotsStateFor(target.origin, load);
+  } catch (e) {
+    // A read started by a call that was then stopped: this call reads the file itself.
+    if (!signal.aborted && isAbortError(e)) state = await robotsStateFor(target.origin, load);
+    else throw e;
+  }
+  if (state.kind === 'unreachable') {
+    throw new RobotsTxtError({ kind: 'unreachable', robotsUrl, target: path, reason: state.reason }, rawUrl);
+  }
+  if (state.kind === 'none') return { robotsUrl };
+  const decision = evaluateRobots(state.robots, path);
+  if (!decision.allowed && decision.rule) {
+    throw new RobotsTxtError(
+      { kind: 'disallowed', robotsUrl, target: path, agent: decision.agent ?? '*', rule: decision.rule },
+      rawUrl,
+    );
+  }
+  return { robotsUrl, decision };
+};
+
+// The fetch itself, returning bytes.
 const fetchProtectedRaw = async (
   rawUrl: string,
   opts: FetchProtectedOptions,
-  completeChains: boolean,
+  mode: FetchMode,
 ): Promise<RawFetchResult> => {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT;
   const maxBytes = opts.maxBytes ?? DEFAULT_MAX_BYTES;
@@ -275,10 +432,11 @@ const fetchProtectedRaw = async (
 
   // Rate-limit by the initial request's host (redirect hops are not throttled).
   const entryHost = normalizeHost(new URL(rawUrl).hostname);
-  await _waitForHost(entryHost);
 
+  // The timeout runs from this call's first request: the robots.txt read and the wait for the host come before it.
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const armTimer = (): void => { timer ??= setTimeout(() => controller.abort(), timeoutMs); };
   // A caller's signal ends the fetch the way the timeout does (an AbortError).
   const outer = opts.signal ?? currentFetchSignal();
   const onOuterAbort = (): void => controller.abort();
@@ -295,7 +453,7 @@ const fetchProtectedRaw = async (
       signal: controller.signal,
       allowedPorts: opts.allowedPorts,
       extraBlockedIps: opts.extraBlockedIps,
-    }, false)).body);
+    }, 'issuer')).body);
 
   try {
     // Follow redirects by hand: validate every hop (string checks + DNS)
@@ -317,6 +475,29 @@ const fetchProtectedRaw = async (
       } else {
         addrs = await resolveAndValidate(host, currentUrl);
         for (const { address } of addrs) assertAddressAllowed(address, host, policy, currentUrl);
+      }
+
+      // The robots.txt of this hop's origin, before any request to it (RFC 9309); then, at the first hop, the
+      // host's turn, kept at least the Crawl-delay apart.
+      let robots: { robotsUrl: string; decision?: RobotsDecision } | undefined;
+      if (mode === 'page' && _robotsTxtCheck.enabled) {
+        robots = await checkRobotsTxt(parsed, rawUrl, opts, controller.signal);
+      }
+      if (hops === 0 && mode !== 'robots') {
+        const crawlDelaySeconds = robots?.decision?.crawlDelaySeconds;
+        const waitMs = hostWaitMs(entryHost, Math.max(HOST_MIN_INTERVAL_MS, (crawlDelaySeconds ?? 0) * 1000));
+        if (robots && crawlDelaySeconds !== undefined && waitMs > CRAWL_DELAY_MAX_WAIT_MS) {
+          throw new RobotsTxtError({
+            kind: 'crawl-delay',
+            robotsUrl: robots.robotsUrl,
+            target: parsed.pathname + parsed.search,
+            agent: robots.decision?.agent ?? '*',
+            crawlDelaySeconds,
+            retryAfterMs: waitMs,
+          }, rawUrl);
+        }
+        const wait = bookHost(entryHost, waitMs);
+        if (wait > 0) await sleep(wait);
       }
       // Through a proxy the proxy resolves the target (see the header); otherwise the socket is pinned
       // to the validated addresses. An IP literal needs no pinning, only the TLS options.
@@ -386,7 +567,7 @@ const fetchProtectedRaw = async (
             }
             const failure = classifyTlsFailure(err);
             if (!failure) throw err;
-            if (failure.kind === 'incomplete-chain' && completeChains && note === undefined) {
+            if (failure.kind === 'incomplete-chain' && mode !== 'issuer' && note === undefined) {
               const done = await completeHopChain(profile);
               if (controller.signal.aborted) throw controller.signal.reason ?? err;
               note = done.note;
@@ -400,6 +581,7 @@ const fetchProtectedRaw = async (
         }
       };
 
+      armTimer();
       resp = await sendHop();
 
       if (resp.status >= 300 && resp.status < 400) {
@@ -429,6 +611,11 @@ const fetchProtectedRaw = async (
 
     const finalUrl = currentUrl;
     const contentType = resp.headers.get('content-type') || '';
+    // A robots.txt request: the status is the answer (loadRobotsTxt), so it is returned, not thrown.
+    if (mode === 'robots' && !resp.ok) {
+      try { await resp.body?.cancel(); } catch { /* best effort */ }
+      return { body: Buffer.alloc(0), finalUrl, contentType, bytesRead: 0, statusCode: resp.status };
+    }
     if (!resp.ok) {
       throw new FetchProtectionError(
         `HTTP ${resp.status} ${resp.statusText}, content-type=${contentType}`,
@@ -457,6 +644,12 @@ const fetchProtectedRaw = async (
       bytesRead += value.byteLength;
       if (bytesRead > maxBytes) {
         try { await reader.cancel(); } catch { /* best effort */ }
+        // robots.txt is read up to its parse limit and the rest ignored (RFC 9309 2.5).
+        if (mode === 'robots') {
+          chunks.push(value.subarray(0, value.byteLength - (bytesRead - maxBytes)));
+          bytesRead = maxBytes;
+          break;
+        }
         throw new FetchProtectionError(
           `response body exceeds ${maxBytes} bytes cap`,
           rawUrl,
@@ -474,7 +667,7 @@ const fetchProtectedRaw = async (
     }
     throw e;
   } finally {
-    clearTimeout(timer);
+    if (timer) clearTimeout(timer);
     outer?.removeEventListener('abort', onOuterAbort);
   }
 };
@@ -483,7 +676,7 @@ export const fetchProtected = async (
   rawUrl: string,
   opts: FetchProtectedOptions = {},
 ): Promise<FetchProtectedResult> => {
-  const r = await fetchProtectedRaw(rawUrl, opts, true);
+  const r = await fetchProtectedRaw(rawUrl, opts, 'page');
   return {
     text: stripBom(r.body.toString('utf-8')),
     finalUrl: r.finalUrl,

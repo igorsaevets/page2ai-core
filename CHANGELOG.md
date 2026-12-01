@@ -2,6 +2,25 @@
 
 All notable changes to `@page2ai/core`.
 
+## Unreleased
+
+BL-74 (a), the owner's decision of 2026-12-01: Page2AI's own fetches follow robots.txt; the browser extension reads
+what the user opens and is not changed.
+
+- **fetchProtected (and fetchAndConvert) follow robots.txt (RFC 9309).** Before a page request, the robots.txt of
+  its origin is read (cached 24 hours per origin), and again for every origin a redirect goes to. A path the
+  group for `Page2AI` (or `page2ai-core`; else `*`) disallows is not requested: `RobotsTxtError` names the group,
+  the rule and its line. A robots.txt answering 4xx means no rules; 5xx, 429 or no answer means the whole site is
+  closed (asked again after 2 minutes). The longest rule wins and Allow wins a tie; `*` and `$` are wildcards;
+  paths compare percent-encoded; 500 KiB of the file are read. The robots.txt request and certificate issuer
+  downloads are not checked.
+- **Crawl-delay is kept.** Requests to one host are booked in order and spaced by the larger of one second and the
+  site's Crawl-delay; a request that would wait more than 10 s is refused (`RobotsTxtError`, `crawl-delay`, with
+  the wait), never sent early.
+- The page timeout now starts at the first request, after the robots.txt read and the host's wait.
+- New exports: `RobotsTxtError`, `RobotsRefusal`, `CRAWL_DELAY_MAX_WAIT_MS`, `parseRobotsTxt`, `evaluateRobots`,
+  `ROBOTS_PRODUCT_TOKENS`, and the `reason` field of `FetchProtectionError`.
+
 ## 0.4.30
 
 P2A-085 (https://fam.state.gov/, the State Department's Foreign Affairs Manual: «fetch failed»; traced T330, fixed T333).
