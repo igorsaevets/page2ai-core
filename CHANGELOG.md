@@ -2,6 +2,27 @@
 
 All notable changes to `@page2ai/core`.
 
+## 0.4.30
+
+P2A-085 (https://fam.state.gov/, the State Department's Foreign Affairs Manual: «fetch failed»; traced T330, fixed T333).
+
+- **A certificate chain sent without its intermediate is completed, as browsers do (P2A-085).** Some servers send
+  only their own certificate. Chrome and Windows then fetch the missing intermediate from the address the certificate
+  names (AIA «CA Issuers», RFC 5280 4.2.2.1); Node fetches nothing and refused the page with
+  `UNABLE_TO_VERIFY_LEAF_SIGNATURE`. fetchProtected now reads the server's certificates on a connection that sends no
+  data, downloads the issuer (DER, PEM or a certs-only PKCS#7) through its own SSRF guard, port policy and DNS pinning
+  (64 KiB, 5 s, at most two certificates deep, cached per address), keeps it only if it is a CA certificate whose key
+  verifies the certificate below it and is not itself a root, and retries the hop once with the default trust list
+  plus that certificate. Trust still ends at a root of the default list: the fetched certificates are not
+  self-signed, so OpenSSL never uses them as an anchor (`allowPartialTrustChain` stays off; a test shows the
+  intermediate alone is refused). Not tried through an HTTPS_PROXY. Measured: fam.state.gov answered 200 on Node 24.
+- **A certificate failure is named.** An expired, self-signed, not-yet-valid or revoked certificate, a chain that
+  ends at an untrusted root, a certificate for another host name, or a chain that could not be completed now throws
+  `TlsCertificateError` (a `FetchProtectionError`, exported, with `failure.kind` and `failure.code`) whose message says
+  which one in plain words, with Node's code and what the completion tried, e.g. `TLS certificate check failed for
+  expired.badssl.com: the server's certificate has expired (CERT_HAS_EXPIRED)`. Before, the caller saw only undici's
+  «fetch failed», and an AI client told its user the connection had dropped.
+
 ## 0.4.29
 
 P2A-095 (Starlight's screen-reader text «Section titled …» after every heading; found T298 on expressive-code.com, fixed

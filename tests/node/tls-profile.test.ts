@@ -133,10 +133,12 @@ describe('fetchProtected retries once with Node defaults after a refused handsha
     expect(second).not.toBe(first);
   });
 
-  it('a certificate error is not retried', async () => {
+  it('a certificate error is not retried (and since 0.4.30 it is named, P2A-085)', async () => {
     const fetchMock = vi.fn().mockRejectedValue(tlsFailure('CERT_HAS_EXPIRED'));
     vi.stubGlobal('fetch', fetchMock);
-    await expect(fetchProtected('https://public.example/')).rejects.toThrow(/fetch failed/);
+    await expect(fetchProtected('https://public.example/')).rejects.toThrow(
+      /TLS certificate check failed for public\.example: the server's certificate has expired \(CERT_HAS_EXPIRED\)/,
+    );
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
