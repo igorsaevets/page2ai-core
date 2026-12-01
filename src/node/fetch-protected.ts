@@ -30,6 +30,10 @@
 //
 // - TLS: the cipher list of Mozilla's "intermediate" configuration (TLS_CIPHERS), not Node's
 //   default one; a server that speaks none of it gets one retry with Node's defaults.
+// - TLS certificates (P2A-085, tls-chain.ts): a chain the server sent without its intermediate is
+//   completed from the certificate's AIA address, as browsers do, and the hop is retried once; every
+//   other certificate failure (expired, self-signed, another host's name...) is thrown as a
+//   TlsCertificateError that names it, instead of undici's bare «fetch failed».
 //
 // KNOWN LIMITATION: no charset detection for non-UTF-8 pages (Windows-1251 docs will
 // mojibake); a later release may add it via `fetch-charset-detection`.
@@ -44,9 +48,19 @@ import {
   assertAddressAllowed,
   assertPortAllowed,
   currentFetchSignal,
+  effectivePort,
   resolveFetchPolicy,
   type FetchPolicyOptions,
 } from './fetch-policy.js';
+import {
+  cachedIssuerFetch,
+  classifyTlsFailure,
+  completeChain,
+  defaultCaCertificates,
+  describeTlsFailure,
+  readPeerChain,
+  type TlsFailure,
+} from './tls-chain.js';
 import { CORE_VERSION } from '../shared/constants.js';
 
 export interface FetchProtectedOptions extends FetchPolicyOptions {
@@ -122,6 +136,20 @@ export class FetchProtectionError extends Error {
   }
 }
 
+/** A TLS certificate failure, named (tls-chain.ts); `cause` is Node's own error. */
+export class TlsCertificateError extends FetchProtectionError {
+  constructor(public readonly failure: TlsFailure, host: string, url: string, note: string | undefined, cause: unknown) {
+    super(describeTlsFailure(failure, host, note), url);
+    this.name = 'TlsCertificateError';
+    Object.defineProperty(this, 'cause', { value: cause, enumerable: false, writable: true, configurable: true });
+  }
+}
+
+// An issuer certificate download (tls-chain.ts): small, quick, any content type (checked by signature, not label).
+const ISSUER_TIMEOUT_MS = 5000;
+const ISSUER_MAX_BYTES = 64 * 1024;
+const ANY_CONTENT_TYPE = /(?:)/;
+
 const stripBom = (s: string): string => s.replace(/^﻿/, '');
 
 const normalizeHost = (hostname: string): string => {
@@ -162,13 +190,16 @@ export const getProxyForUrl = (target: URL): string | null => {
   return proxy || null;
 };
 
+// `ca`, when given, replaces Node's trust list for this agent: the default list plus fetched intermediates.
 const createPinnedAgent = (
   addrs: { address: string; family: number }[],
   profile: TlsProfile,
+  ca?: readonly string[],
 ): Agent =>
   new Agent({
     connect: {
       ...tlsOptionsFor(profile),
+      ...(ca ? { ca: [...ca] } : {}),
       lookup: (
         _hostname: string,
         options: { all?: boolean },
@@ -215,10 +246,26 @@ export const _waitForHost = async (host: string): Promise<void> => {
 
 export const _resetHostThrottle = (): void => { hostLastFetch.clear(); };
 
-export const fetchProtected = async (
+interface RawFetchResult {
+  body: Buffer;
+  finalUrl: string;
+  contentType: string;
+  bytesRead: number;
+  statusCode: number;
+}
+
+const errorText = (e: unknown): string => {
+  const code = (e as { code?: unknown }).code;
+  return typeof code === 'string' ? code : e instanceof Error ? e.message : String(e);
+};
+
+// The fetch itself, returning bytes. `completeChains` is false for an issuer download (tls-chain.ts), so that a
+// chain completion never starts another one.
+const fetchProtectedRaw = async (
   rawUrl: string,
-  opts: FetchProtectedOptions = {},
-): Promise<FetchProtectedResult> => {
+  opts: FetchProtectedOptions,
+  completeChains: boolean,
+): Promise<RawFetchResult> => {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT;
   const maxBytes = opts.maxBytes ?? DEFAULT_MAX_BYTES;
   const ua = opts.userAgent ?? DEFAULT_UA;
@@ -237,6 +284,18 @@ export const fetchProtected = async (
   const onOuterAbort = (): void => controller.abort();
   if (outer?.aborted) controller.abort();
   else outer?.addEventListener('abort', onOuterAbort, { once: true });
+
+  // Issuer downloads for a chain completion: the same guard, policy, User-Agent and abort signal as this fetch.
+  const fetchIssuer = cachedIssuerFetch(async (url) =>
+    (await fetchProtectedRaw(url, {
+      timeoutMs: ISSUER_TIMEOUT_MS,
+      maxBytes: ISSUER_MAX_BYTES,
+      acceptContentTypes: ANY_CONTENT_TYPE,
+      userAgent: ua,
+      signal: controller.signal,
+      allowedPorts: opts.allowedPorts,
+      extraBlockedIps: opts.extraBlockedIps,
+    }, false)).body);
 
   try {
     // Follow redirects by hand: validate every hop (string checks + DNS)
@@ -261,13 +320,14 @@ export const fetchProtected = async (
       }
       // Through a proxy the proxy resolves the target (see the header); otherwise the socket is pinned
       // to the validated addresses. An IP literal needs no pinning, only the TLS options.
-      const makeDispatcher = (profile: TlsProfile): Agent | ProxyAgent => {
-        if (proxyUrl) return new ProxyAgent({ uri: proxyUrl, requestTls: tlsOptionsFor(profile) });
-        if (addrs) return createPinnedAgent(addrs, profile);
-        return new Agent({ connect: tlsOptionsFor(profile) });
+      const makeDispatcher = (profile: TlsProfile, ca?: readonly string[]): Agent | ProxyAgent => {
+        const tlsOptions = { ...tlsOptionsFor(profile), ...(ca ? { ca: [...ca] } : {}) };
+        if (proxyUrl) return new ProxyAgent({ uri: proxyUrl, requestTls: tlsOptions });
+        if (addrs) return createPinnedAgent(addrs, profile, ca);
+        return new Agent({ connect: tlsOptions });
       };
-      const send = async (profile: TlsProfile): Promise<Response> => {
-        const dispatcher = makeDispatcher(profile);
+      const send = async (profile: TlsProfile, ca?: readonly string[]): Promise<Response> => {
+        const dispatcher = makeDispatcher(profile, ca);
         try {
           return await fetch(currentUrl, {
             signal: controller.signal,
@@ -283,14 +343,64 @@ export const fetchProtected = async (
         }
       };
 
-      try {
-        resp = await send('mozilla');
-      } catch (err) {
-        // A server that speaks none of TLS_CIPHERS (TLS 1.2 with CBC suites only) refuses the
-        // handshake before any HTTP is sent: the same hop once more with Node's default list.
-        if (controller.signal.aborted || !isTlsNegotiationFailure(err)) throw err;
-        resp = await send('node-default');
-      }
+      // Completes the chain this hop's server sent (tls-chain.ts) on a connection to the address this hop
+      // validated: the trust list for one retry, or a note that says why it could not be completed.
+      const completeHopChain = async (profile: TlsProfile): Promise<{ ca?: string[]; note: string }> => {
+        if (proxyUrl) return { note: 'the chain is not completed through a proxy' };
+        let peer;
+        try {
+          peer = await readPeerChain({
+            address: addrs ? addrs[0].address : host,
+            port: effectivePort(parsed),
+            servername: host,
+            ciphers: tlsOptionsFor(profile).ciphers,
+            signal: controller.signal,
+          });
+        } catch (e) {
+          return { note: `its certificates could not be read to complete the chain (${errorText(e)})` };
+        }
+        const done = await completeChain({ peer, fetchIssuer, roots: defaultCaCertificates() });
+        if (!done.ok) return { note: `the chain could not be completed: ${done.reason}` };
+        return {
+          ca: done.ca,
+          note: `the chain was completed with the certificate from ${done.sources.join(' and ')} and still does not verify`,
+        };
+      };
+
+      // One hop and its recoveries. A server that speaks none of TLS_CIPHERS (TLS 1.2 with CBC suites
+      // only) refuses the handshake before any HTTP is sent: the same hop once more with Node's default
+      // list. A chain sent without its intermediate is completed and the hop retried once (P2A-085).
+      // Any other certificate failure is thrown named.
+      const sendHop = async (): Promise<Response> => {
+        let profile: TlsProfile = 'mozilla';
+        let ca: string[] | undefined;
+        let note: string | undefined;
+        for (;;) {
+          try {
+            return await send(profile, ca);
+          } catch (err) {
+            if (controller.signal.aborted) throw err;
+            if (profile === 'mozilla' && isTlsNegotiationFailure(err)) {
+              profile = 'node-default';
+              continue;
+            }
+            const failure = classifyTlsFailure(err);
+            if (!failure) throw err;
+            if (failure.kind === 'incomplete-chain' && completeChains && note === undefined) {
+              const done = await completeHopChain(profile);
+              if (controller.signal.aborted) throw controller.signal.reason ?? err;
+              note = done.note;
+              if (done.ca) {
+                ca = done.ca;
+                continue;
+              }
+            }
+            throw new TlsCertificateError(failure, host, rawUrl, note, err);
+          }
+        }
+      };
+
+      resp = await sendHop();
 
       if (resp.status >= 300 && resp.status < 400) {
         const location = resp.headers.get('location');
@@ -355,10 +465,8 @@ export const fetchProtected = async (
       chunks.push(value);
     }
 
-    const buf = Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength)));
-    const text = stripBom(buf.toString('utf-8'));
-
-    return { text, finalUrl, contentType, bytesRead, statusCode: resp.status };
+    const body = Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength)));
+    return { body, finalUrl, contentType, bytesRead, statusCode: resp.status };
   } catch (e) {
     // Keep the SSRF reason visible to callers when a redirect hop was blocked.
     if (e instanceof SsrfBlockedError) {
@@ -369,4 +477,18 @@ export const fetchProtected = async (
     clearTimeout(timer);
     outer?.removeEventListener('abort', onOuterAbort);
   }
+};
+
+export const fetchProtected = async (
+  rawUrl: string,
+  opts: FetchProtectedOptions = {},
+): Promise<FetchProtectedResult> => {
+  const r = await fetchProtectedRaw(rawUrl, opts, true);
+  return {
+    text: stripBom(r.body.toString('utf-8')),
+    finalUrl: r.finalUrl,
+    contentType: r.contentType,
+    bytesRead: r.bytesRead,
+    statusCode: r.statusCode,
+  };
 };
