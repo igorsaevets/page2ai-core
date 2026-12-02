@@ -69,7 +69,7 @@ Fetches a URL and converts it to Markdown. Async.
 
 - `url` (string) — the URL to fetch
 - `opts.timeoutMs` (number) — abort after N ms (default: `15000`)
-- `opts.userAgent` (string) — custom user agent (default: `page2ai-core/<version>`)
+- `opts.userAgent` (string) — custom user agent (default: `page2ai-core/<version> (+https://github.com/igorsaevets/page2ai-core)`); robots.txt is read for the product tokens `Page2AI` and `page2ai-core` whatever user agent is sent
 - `opts.allowedPorts` (number[]) — ports the fetch may use, on the URL and on every redirect hop (default: any port, or the comma-separated list in `PAGE2AI_ALLOWED_PORTS`)
 - `opts.extraBlockedIps` (string[]) — IP addresses or CIDR ranges refused besides the built-in ones below (default: none, or the comma-separated list in `PAGE2AI_EXTRA_BLOCKED_IPS`)
 - `opts.signal` (AbortSignal) — stops the fetch the way the timeout does; `runWithFetchSignal(signal, fn)` makes a signal reach every fetch inside `fn` when code in between does not pass options along
@@ -95,7 +95,8 @@ The fetch refuses anything that is not public, on the URL and on every redirect 
 
 `fetchProtected` and `fetchAndConvert`, the server path of Page2AI, follow
 [RFC 9309](https://www.rfc-editor.org/rfc/rfc9309.html) since 0.4.31. The browser extension reads what its user
-opens and does not read robots.txt.
+opens and does not read robots.txt. For site owners, what the fetcher sends and how to write rules for it:
+[page2ai.net/fetcher](https://page2ai.net/fetcher/).
 
 - **Names.** A group for `Page2AI` or `page2ai-core` applies (any case; the value's leading letters, digits, `_` and
   `-`, so `Page2AI/1.0` counts); without one, the `*` group. RFC 9309 allows no digit in a product token: a parser
