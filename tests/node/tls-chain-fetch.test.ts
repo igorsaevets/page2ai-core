@@ -24,6 +24,7 @@ vi.mock('../../src/node/tls-chain.js', async (importOriginal) => {
 });
 
 import { readPeerChain, _resetIssuerCache } from '../../src/node/tls-chain.js';
+import { _robotsTxtCheck } from '../../src/node/robots-txt.js';
 import {
   FetchProtectionError,
   TlsCertificateError,
@@ -69,6 +70,23 @@ describe('fetchProtected and TLS certificate failures', () => {
     expect(calls).toEqual(['https://chain.test/page', 'http://aia.test/int.crt', 'https://chain.test/page']);
     expect(vi.mocked(readPeerChain)).toHaveBeenCalledTimes(1);
     expect(vi.mocked(readPeerChain).mock.calls[0][0]).toMatchObject({ address: '93.184.216.34', port: 443, servername: 'chain.test' });
+  });
+
+  it('with the robots.txt check on, reads robots.txt through the completed chain and asks the issuer host for none', async () => {
+    _robotsTxtCheck.enabled = true;
+    stubFetch([
+      async () => { throw certFailure('UNABLE_TO_VERIFY_LEAF_SIGNATURE'); },
+      async () => new Response(INTERMEDIATE_DER, { status: 200, headers: { 'content-type': 'application/pkix-cert' } }),
+      async () => new Response('User-agent: *\nAllow: /\n', { status: 200, headers: { 'content-type': 'text/plain' } }),
+      async () => { throw certFailure('UNABLE_TO_VERIFY_LEAF_SIGNATURE'); },
+      async () => new Response('<html><body><p>chain completed</p></body></html>', { status: 200, headers: { 'content-type': 'text/html' } }),
+    ]);
+    const r = await fetchProtected('https://chain.test/page');
+    expect(r.text).toContain('chain completed');
+    expect(calls).toEqual([
+      'https://chain.test/robots.txt', 'http://aia.test/int.crt', 'https://chain.test/robots.txt',
+      'https://chain.test/page', 'https://chain.test/page',
+    ]);
   });
 
   it.each(['127.0.0.1', '10.0.0.7', '169.254.169.254'])(

@@ -237,7 +237,9 @@ export { LinkedomAdapter } from './linkedom-adapter.js';
 // hop, so a caller can learn before fetching whether a URL will be refused; findIpBlockReason is
 // its address rule. Both sat in the published .d.ts without being importable (P2A-009).
 export { SsrfBlockedError, assertSafeUrl, assertSafeUrlResolved, findIpBlockReason } from './ssrf-guard.js';
-export { DEFAULT_UA, FetchProtectionError, TlsCertificateError, fetchProtected, getProxyForUrl, _resetHostThrottle } from './fetch-protected.js';
+export { DEFAULT_UA, FetchProtectionError, TlsCertificateError, fetchProtected, getProxyForUrl, _resetHostThrottle, type FetchProtectionCode } from './fetch-protected.js';
+export { CRAWL_DELAY_MAX_WAIT_MS, RobotsTxtError, type RobotsRefusal } from './fetch-protected.js';
+export { ROBOTS_PRODUCT_TOKENS, evaluateRobots, parseRobotsTxt, type RobotsDecision, type RobotsRule } from './robots-txt.js';
 export type { TlsFailure, TlsFailureKind } from './tls-chain.js';
 export { runWithFetchSignal, resolveFetchPolicy, effectivePort } from './fetch-policy.js';
 export type { FetchPolicyOptions } from './fetch-policy.js';
