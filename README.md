@@ -69,7 +69,8 @@ Fetches a URL and converts it to Markdown. Async.
 
 - `url` (string) — the URL to fetch
 - `opts.timeoutMs` (number) — abort after N ms (default: `15000`)
-- `opts.userAgent` (string) — custom user agent (default: `page2ai-core/<version> (+https://github.com/igorsaevets/page2ai-core)`); robots.txt is read for the product tokens `Page2AI` and `page2ai-core` whatever user agent is sent
+- `opts.userAgent` (string) — custom user agent (default since 0.4.32: `page2ai-core/<version> (+https://page2ai.net/fetcher/)`; before it the link went to this repository); robots.txt is read for the product tokens `Page2AI` and `page2ai-core` whatever user agent is sent
+- `opts.acceptLanguage` (string) — the page request's `Accept-Language` (default since 0.4.32: `en-US,en;q=0.5`, Firefox's for an en-US install; `''` sends none). Without one, some sites picked the language themselves (Google's developer pages answered in Polish and in Chinese)
 - `opts.allowedPorts` (number[]) — ports the fetch may use, on the URL and on every redirect hop (default: any port, or the comma-separated list in `PAGE2AI_ALLOWED_PORTS`)
 - `opts.extraBlockedIps` (string[]) — IP addresses or CIDR ranges refused besides the built-in ones below (default: none, or the comma-separated list in `PAGE2AI_EXTRA_BLOCKED_IPS`)
 - `opts.signal` (AbortSignal) — stops the fetch the way the timeout does; `runWithFetchSignal(signal, fn)` makes a signal reach every fetch inside `fn` when code in between does not pass options along
@@ -108,9 +109,16 @@ opens and does not read robots.txt. For site owners, what the fetcher sends and 
   Disallow: /
   ```
 
-- **Statuses.** 2xx: the rules apply. 4xx other than 429: no rules. 5xx, 429, a timeout or a network error: the whole
-  site is closed until the file can be read (asked again after 2 minutes), unless a copy read in the last 30 days is
-  still in memory. More than 5 redirects: no rules.
+- **Only a written rule keeps a page out.** An `Allow`/`Disallow` rule decides whether a page is requested. A line
+  about how content may be used once it is read (Cloudflare's `Content-Signal: ai-train=no, ai-input=no`, the IETF
+  draft's `Content-Usage:`) is not an access rule (draft-ietf-aipref-attach-05, section 3.1: «Acquisition relies on
+  Allow/Disallow rules; usage preference relies on Content-Usage rules») and does not stop the request; neither does
+  a group for another product (`GPTBot`, `CCBot`, `Google-Extended`...). Page2AI does not read these lines today.
+- **Statuses.** 2xx: the rules apply. 4xx: no rules. Since 0.4.32, 5xx, 429, a timeout or a network error also mean
+  no rules, so the page is requested (asked again after 2 minutes), unless a copy read in the last 30 days is still in
+  memory: a file that cannot be read writes no rule. RFC 9309 (2.3.1.4) asks a crawler to read such a file as
+  complete disallow; Page2AI fetches the one page a person asked for, and 0.4.31 followed the RFC here. More than 5
+  redirects: no rules.
 - **Caching.** 24 hours per origin, or the file's `Cache-Control: max-age` between one minute and 24 hours.
 - **Crawl-delay.** Requests to one host are spaced by the larger of one second and its Crawl-delay, at the first
   request and at every redirect hop whose robots.txt sets one. Page2AI waits at most 10 seconds; a longer wait is
@@ -119,8 +127,30 @@ opens and does not read robots.txt. For site owners, what the fetcher sends and 
   two-word line without its colon, Google's misspellings); paths follow the RFC: a percent-encoded unreserved
   character is decoded before matching (Google's library does not), and `/index.html` is not read as `/` (a
   Google-only rule).
-- A refusal is a `RobotsTxtError` (`refusal.kind`: `disallowed`, `unreachable` or `crawl-delay`) whose message names
-  the rule and its line; the page itself is not requested.
+- A refusal is a `RobotsTxtError` (`refusal.kind`: `disallowed` or `crawl-delay`; `unreachable` is no longer raised
+  since 0.4.32) whose message names the rule and its line; the page itself is not requested. When the refused
+  address is one the requested page redirected to (often a bot wall on another host), the message starts «the
+  requested page redirected to <address>, and robots.txt of <site> disallows that path» and `refusal.redirected` is
+  `true` (0.4.32, P2A-119).
+
+## Logs of pages not read
+
+Since 0.4.32, `fetchProtected` (and `fetchAndConvert`) can write two logs, one JSON object per line, appended:
+
+- `refused.jsonl` — pages not requested because robots.txt says so: time, the URL asked for, the robots.txt file,
+  group, rule and line (or the Crawl-delay), every redirect on the way and the refused URL.
+- `failed.jsonl` — pages that could not be read for any other reason: time, URL, the step that failed (`http-status`,
+  `network`, `dns`, `tls`, `timeout`, `redirects`, `content-type`, `too-large`, `blocked-address`, `host-queue`,
+  `no-body`, `other`), the HTTP status and a few headers of the answer (`server`, `cf-mitigated`, `retry-after`...),
+  the error code and its cause chain, every redirect (the full path), any robots.txt that could not be read, the
+  time taken, the User-Agent and the core version.
+
+Nothing is written unless you ask: set `PAGE2AI_LOG_DIR=<folder>` in the environment of the process (for example in
+the `env` of an MCP server's config), or call `setFetchLogSink(jsonlFetchLogSink(folder))` (or any function that takes
+a `FetchLogEntry`). `PAGE2AI_LOG_URLS=host` keeps host names only, with no path, query or message text: for a server
+that tells its users it keeps no full URL. A URL's user name, password and fragment are never written. A file past
+5 MB is moved to `<name>.1.jsonl` (replacing the older one). A fetch the caller stopped is not logged, and a log that
+cannot be written never changes a fetch.
 
 ## What it does NOT do
 

@@ -2,6 +2,28 @@
 
 All notable changes to `@page2ai/core`.
 
+## 0.4.32
+
+- **The User-Agent links the page for site owners**: `page2ai-core/<version> (+https://page2ai.net/fetcher/)`. The
+  product token `page2ai-core` is unchanged, so rules sites wrote for it keep matching (RFC 9309 2.2.1 asks the
+  identification string to describe the crawler's purpose; the page does).
+- **Only a rule written in robots.txt keeps a page out** (the owner's rule, 2026-12-02). A robots.txt that cannot be
+  read (5xx, 429, no answer within 8 s, a network error) now writes no rule and the page is requested; 0.4.31 read it
+  as complete disallow, as RFC 9309 2.3.1.4 asks of crawlers. A copy read in the last 30 days still applies.
+  `RobotsTxtError` with `refusal.kind: 'unreachable'` is no longer raised. Lines about how content may be used
+  (`Content-Signal`, `Content-Usage`) and groups for other products were already no access rule; tests now say so
+  (draft-ietf-aipref-attach-05 3.1).
+- **A refusal on a redirect hop names the redirect** (P2A-119): «the requested page redirected to <address>, and
+  robots.txt of <site> disallows that path for Page2AI: …; the redirect was not followed», with
+  `refusal.redirected: true`. Before, it read as if the requested site had closed itself (7 of 26 refusals in the
+  T337 catalog were bot walls reached by a redirect).
+- **Accept-Language** `en-US,en;q=0.5` on page requests (`opts.acceptLanguage`, `''` for none) (P2A-116): without it
+  Google's developer pages answered in Polish and in Chinese.
+- **Logs of pages not read**: `refused.jsonl` (robots.txt) and `failed.jsonl` (every other failure, with status,
+  headers, error code, cause chain and every redirect), written only when `PAGE2AI_LOG_DIR` is set or a sink is
+  given (`setFetchLogSink`, `jsonlFetchLogSink`); `PAGE2AI_LOG_URLS=host` keeps host names only. README, «Logs of
+  pages not read».
+
 ## 0.4.31
 
 BL-74 (a), the owner's decision of 2026-12-01: Page2AI's own fetches follow robots.txt; the browser extension reads

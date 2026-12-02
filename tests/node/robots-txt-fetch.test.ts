@@ -93,27 +93,52 @@ describe('fetchProtected and robots.txt', () => {
     expect(calls).toEqual(['https://site.test/robots.txt', 'https://site.test/a']);
   });
 
-  it.each([503, 500, 429])('robots.txt answering %i closes the whole site, and the error says why', async (status) => {
-    stubFetch({ 'https://site.test/robots.txt': () => robots('', status) });
-    const err = await fetchProtected('https://site.test/a').catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(RobotsTxtError);
-    expect((err as RobotsTxtError).refusal).toMatchObject({ kind: 'unreachable', reason: `status ${status}` });
-    expect((err as Error).message).toContain(`robots.txt of https://site.test could not be read (status ${status})`);
-    // The MCP reads «HTTP <code> » as the page's own status; this refusal never says it.
-    expect((err as Error).message).not.toMatch(/\bHTTP \d{3} /);
-    expect(calls).toEqual(['https://site.test/robots.txt']);
+  // The owner's rule (T339, 2026-12-02): only a rule written in robots.txt keeps a page out. A file that cannot be
+  // read (5xx, 429, no answer) writes none, so the page is requested; RFC 9309 2.3.1.4 asks a crawler for complete
+  // disallow here, and Page2AI, which fetches one page a person asked for, does not follow that line (fetcher page).
+  it.each([503, 500, 429])('robots.txt answering %i sets no rules: the page is requested', async (status) => {
+    stubFetch({
+      'https://site.test/robots.txt': () => robots('User-agent: *\nDisallow: /\n', status),
+      'https://site.test/a': () => page(),
+    });
+    expect((await fetchProtected('https://site.test/a')).statusCode).toBe(200);
+    expect(calls).toEqual(['https://site.test/robots.txt', 'https://site.test/a']);
   });
 
-  it('a robots.txt that gets no answer closes the site; the refusal is cached for a while', async () => {
+  it('a robots.txt that gets no answer sets no rules, and that answer is kept for a while', async () => {
     stubFetch({
       'https://site.test/robots.txt': () => {
         throw new TypeError('fetch failed', { cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }) });
       },
+      'https://site.test/a': () => page('a'),
+      'https://site.test/b': () => page('b'),
     });
-    const err = await fetchProtected('https://site.test/a').catch((e: unknown) => e);
-    expect((err as RobotsTxtError).refusal).toMatchObject({ kind: 'unreachable', reason: 'ECONNREFUSED' });
-    await expect(fetchProtected('https://site.test/b')).rejects.toBeInstanceOf(RobotsTxtError);
-    expect(calls).toEqual(['https://site.test/robots.txt']);
+    expect((await fetchProtected('https://site.test/a')).text).toContain('a');
+    _resetHostThrottle();
+    expect((await fetchProtected('https://site.test/b')).text).toContain('b');
+    expect(calls).toEqual(['https://site.test/robots.txt', 'https://site.test/a', 'https://site.test/b']);
+  });
+
+  // A use preference is not an access rule (draft-ietf-aipref-attach-05 3.1: «Acquisition relies on Allow/Disallow
+  // rules; usage preference relies on Content-Usage rules»; Cloudflare's Content-Signal states preferences for use
+  // after access). Groups for training crawlers name other products.
+  it.each([
+    ['Cloudflare managed robots.txt', 'User-Agent: *\nContent-signal: search=yes,ai-train=no\nAllow: /\n\n' +
+      'User-agent: GPTBot\nDisallow: /\n\nUser-agent: ClaudeBot\nDisallow: /\n\nUser-agent: Google-Extended\nDisallow: /\n' +
+      '\nUser-agent: CCBot\nDisallow: /\n'],
+    ['ai-input=no and ai-train=no for every agent', 'User-agent: *\nContent-Signal: search=no, ai-input=no, ai-train=no\nDisallow: /private/\n'],
+    ['IETF Content-Usage lines', 'User-agent: *\nContent-Usage: train-ai=n\nContent-Usage: /a train-ai=n, search=n\nAllow: /\n'],
+    ['a signal line between user-agent lines', 'User-agent: GPTBot\nContent-signal: ai-train=no\nUser-agent: *\nAllow: /\n'],
+  ])('a page that only %s restricts in use is requested', async (_name, file) => {
+    stubFetch({ 'https://site.test/robots.txt': () => robots(file), 'https://site.test/a': () => page() });
+    expect((await fetchProtected('https://site.test/a')).statusCode).toBe(200);
+    expect(calls).toEqual(['https://site.test/robots.txt', 'https://site.test/a']);
+  });
+
+  it('a Disallow next to a Content-Signal line still keeps its path out', async () => {
+    stubFetch({ 'https://site.test/robots.txt': () => robots('User-agent: *\nContent-Signal: ai-train=no\nDisallow: /private/\n') });
+    const err = await fetchProtected('https://site.test/private/x').catch((e: unknown) => e);
+    expect((err as RobotsTxtError).refusal).toMatchObject({ kind: 'disallowed', rule: { path: '/private/', line: 3 } });
   });
 
   it('checks the robots.txt of the origin a redirect goes to, before requesting it', async () => {
@@ -125,8 +150,34 @@ describe('fetchProtected and robots.txt', () => {
     const err = await fetchProtected('https://site.test/go').catch((e: unknown) => e);
     expect((err as RobotsTxtError).refusal).toMatchObject({
       kind: 'disallowed', robotsUrl: 'https://other.test/robots.txt', target: '/landing', agent: 'page2ai-core',
+      redirected: true,
     });
     expect(calls).toEqual(['https://site.test/robots.txt', 'https://site.test/go', 'https://other.test/robots.txt']);
+  });
+
+  // P2A-119: the refusal of a redirect hop names the redirect, so it does not read as the requested site's own rule.
+  it('a refusal on a redirect hop says the requested page redirected there (P2A-119)', async () => {
+    stubFetch({
+      'https://site.test/robots.txt': () => robots('User-agent: *\nDisallow: /wall\n'),
+      'https://site.test/page': () => new Response(null, { status: 302, headers: { location: '/wall?from=page' } }),
+    });
+    const err = await fetchProtected('https://site.test/page').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(RobotsTxtError);
+    expect((err as RobotsTxtError).refusal).toMatchObject({ kind: 'disallowed', target: '/wall?from=page', redirected: true });
+    const message = (err as Error).message;
+    expect(message).toContain('the requested page redirected to https://site.test/wall?from=page, and robots.txt of ' +
+      'https://site.test disallows that path for Page2AI: group "User-agent: *", rule "Disallow: /wall" (line 2); ' +
+      'the redirect was not followed (RFC 9309)');
+    expect(message).toContain('(url: https://site.test/page)');
+    expect(calls).toEqual(['https://site.test/robots.txt', 'https://site.test/page']);
+  });
+
+  it('a refusal of the requested page itself does not speak of a redirect', async () => {
+    stubFetch({ 'https://site.test/robots.txt': () => robots('User-agent: *\nDisallow: /wall\n') });
+    const err = await fetchProtected('https://site.test/wall').catch((e: unknown) => e);
+    expect((err as RobotsTxtError).refusal.kind === 'disallowed' && (err as RobotsTxtError).refusal).not.toHaveProperty('redirected');
+    expect((err as Error).message).toMatch(/^fetch-protected: robots\.txt of https:\/\/site\.test disallows \/wall for Page2AI/);
+    expect((err as Error).message).not.toContain('redirect');
   });
 
   it('a same-origin redirect to a disallowed path is refused from the cached file', async () => {
