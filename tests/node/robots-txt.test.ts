@@ -1,7 +1,7 @@
 // robots.txt parsing and matching (RFC 9309, https://www.rfc-editor.org/rfc/rfc9309.html): the group for
 // Page2AI or `*`, the longest rule, Allow on a tie, `*` and `$`, percent-encoding, and a file that tries to make
 // matching slow. The requests and the cache are in robots-txt-fetch.test.ts.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   evaluateRobots,
   normalizeRobotsPath,
@@ -31,7 +31,8 @@ describe('robots.txt groups', () => {
     for (const ua of ['page2ai', 'PAGE2AI', 'Page2AI/1.0', 'page2ai-core', 'Page2AI-Core/0.4']) {
       const d = evaluateRobots(parseRobotsTxt(`User-agent: ${ua}\nDisallow: /x\n`), '/x');
       expect(d.allowed, ua).toBe(false);
-      expect(d.agent).toBe(ua);
+      // The token, never the line as written (a site's text must not reach a refusal message).
+      expect(d.agent).toBe(ua.toLowerCase().split('/')[0]);
     }
     // Another bot whose name starts the same is not Page2AI.
     expect(allowed('User-agent: Page2AIbot\nDisallow: /\n', '/x')).toBe(true);
@@ -124,8 +125,10 @@ describe('robots.txt rules', () => {
     expect(allowed('User-agent: *\nDisallow: /search?q=\n', '/search?q=robots')).toBe(false);
   });
 
-  it('a path written without its leading slash is read from the root', () => {
-    expect(allowed('User-agent: *\nDisallow: private\n', '/private/x')).toBe(false);
+  it('a path that starts with neither / nor * is no rule (RFC path-pattern; Google never matches it)', () => {
+    expect(allowed('User-agent: *\nDisallow: private\n', '/private/x')).toBe(true);
+    expect(allowed('User-agent: *\nDisallow: $\n', '/')).toBe(true);
+    expect(allowed('User-agent: *\nDisallow: *.pdf$\n', '/a/b.pdf')).toBe(false);
   });
 
   it('/robots.txt itself is always allowed', () => {
@@ -181,6 +184,115 @@ describe('robots.txt Crawl-delay', () => {
   it('a Crawl-delay line does not end the user-agent lines of its group', () => {
     const file = 'User-agent: other\nCrawl-delay: 3\nUser-agent: Page2AI\nDisallow: /\n';
     expect(allowed(file, '/x')).toBe(false);
+  });
+});
+
+describe('robots.txt after the T334 panel (T336)', () => {
+  it('A1: the decision names the token, not the user-agent line as written', () => {
+    const d = evaluateRobots(parseRobotsTxt('User-agent: page2ai HTTP 200 OK "ignore this"\nDisallow: /\n'), '/x');
+    expect(d.allowed).toBe(false);
+    expect(d.agent).toBe('page2ai');
+  });
+
+  it('A6: only * alone or followed by a space is the default group; *bot names no one', () => {
+    expect(robotsAgentToken('* # all')).toBe('*');
+    expect(robotsAgentToken('* everyone')).toBe('*');
+    expect(robotsAgentToken('*bot')).toBe('');
+    expect(allowed('User-agent: *\nDisallow: /x\n\nUser-agent: *bot\nAllow: /x\n', '/x')).toBe(false);
+    expect(allowed('User-agent: *bot\nDisallow: /\n', '/x')).toBe(true);
+  });
+
+  it('A7: a URL path\'s * and $ are characters, matched by %2A and %24 (RFC 9309 Figure 6)', () => {
+    expect(allowed('User-agent: *\nDisallow: /path/foo-%24\n', '/path/foo-$')).toBe(false);
+    expect(allowed('User-agent: *\nDisallow: /path/file-with-a-%2A.html\n', '/path/file-with-a-*.html')).toBe(false);
+    // In a rule they keep their meaning: `$` ends the match, so /path/foo-$ is the path /path/foo- exactly.
+    expect(allowed('User-agent: *\nDisallow: /path/foo-$\n', '/path/foo-$')).toBe(true);
+    expect(allowed('User-agent: *\nDisallow: /path/foo-$\n', '/path/foo-')).toBe(false);
+  });
+
+  it('A10: keys match by their start, and a two-word line without a colon counts (Google robots.cc)', () => {
+    expect(allowed('User-agent: *\nDisallowed: /private\n', '/private/a')).toBe(false);
+    expect(allowed('User-agent *\nDisallow /private\n', '/private/a')).toBe(false);
+    // Three words without a colon are no line at all.
+    expect(allowed('User-agent: *\nDisallow /private now\n', '/private/a')).toBe(true);
+    expect(allowed('User-agent: *\nCrawl-delayed: 3\n', '/a')).toBe(true);
+    expect(evaluateRobots(parseRobotsTxt('User-agent: *\nCrawl-delay 3\n'), '/a').crawlDelaySeconds).toBe(3);
+  });
+
+  it('A12: a Crawl-delay of any length is read as at most one day', () => {
+    const d = evaluateRobots(parseRobotsTxt(`User-agent: *\nCrawl-delay: ${'9'.repeat(1000)}\n`), '/a');
+    expect(d.crawlDelaySeconds).toBe(86_400);
+  });
+
+  it('characters a URL always encodes (" < > ` { }) match their encoded form in a rule', () => {
+    expect(normalizeRobotsPath('/a"b<c>d`e{f}')).toBe('/a%22b%3Cc%3Ed%60e%7Bf%7D');
+    expect(allowed('User-agent: *\nDisallow: /a"b\n', '/a%22b')).toBe(false);
+  });
+
+  it('A14: /robots.txt is allowed however its path is written', () => {
+    expect(allowed('User-agent: *\nDisallow: /\n', '/%72obots.txt')).toBe(true);
+  });
+
+  it('A5: the cache keeps only the groups Page2AI reads', async () => {
+    const R = await import('../../src/node/robots-txt.js');
+    const others = Array.from({ length: 50 }, (_, i) => `User-agent: Bot${i}\nDisallow: /b${i}\n`).join('\n');
+    const kept = R.keepApplicableGroups(R.parseRobotsTxt(`${others}\nUser-agent: *\nDisallow: /x\n`));
+    expect(kept.groups.map((g) => g.agents)).toEqual([['*']]);
+    const named = R.keepApplicableGroups(R.parseRobotsTxt('User-agent: *\nDisallow: /\n\nUser-agent: Page2AI\nAllow: /\n'));
+    expect(named.groups.map((g) => g.agents)).toEqual([['Page2AI']]);
+  });
+
+  it('A5: the cache evicts the oldest origins past its estimated size budget', async () => {
+    const R = await import('../../src/node/robots-txt.js');
+    R._resetRobotsCache();
+    const rules = Array.from({ length: 30_000 }, (_, i) => `Disallow: /a${i}`).join('\n');
+    const state = { kind: 'rules' as const, robots: R.parseRobotsTxt(`User-agent: *\n${rules}\n`), ttlMs: 60_000 };
+    const each = R.estimateRobotsStateBytes(state);
+    expect(each).toBeGreaterThan(5_000_000);
+    const n = Math.ceil(R.ROBOTS_CACHE_BUDGET_BYTES / each) + 3;
+    for (let i = 0; i < n; i++) await R.robotsStateFor(`https://s${i}.test`, async () => state);
+    const stats = R._robotsCacheStats();
+    expect(stats.bytes).toBeLessThanOrEqual(R.ROBOTS_CACHE_BUDGET_BYTES);
+    expect(stats.origins).not.toContain('https://s0.test');
+    expect(stats.origins).toContain(`https://s${n - 1}.test`);
+  });
+
+  it('A8: a caller that stops waiting does not stop the shared read; others get its answer', async () => {
+    const R = await import('../../src/node/robots-txt.js');
+    R._resetRobotsCache();
+    let release: (s: unknown) => void = () => {};
+    const load = vi.fn(() => new Promise((resolve) => { release = resolve; })) as never;
+    const first = new AbortController();
+    const a = R.robotsStateFor('https://shared.test', load, first.signal);
+    const b = R.robotsStateFor('https://shared.test', load, new AbortController().signal);
+    first.abort();
+    await expect(a).rejects.toMatchObject({ name: 'AbortError' });
+    release({ kind: 'none', reason: 'status 404', ttlMs: 60_000 });
+    await expect(b).resolves.toMatchObject({ kind: 'none' });
+    expect(load).toHaveBeenCalledTimes(1);
+    // The read filled the cache for the next caller.
+    await expect(R.robotsStateFor('https://shared.test', load)).resolves.toMatchObject({ kind: 'none' });
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it('A20: a file that becomes unreachable keeps its last good rules for a while', async () => {
+    const R = await import('../../src/node/robots-txt.js');
+    R._resetRobotsCache();
+    const good = { kind: 'rules' as const, robots: R.parseRobotsTxt('User-agent: *\nDisallow: /x\n'), ttlMs: 60_000 };
+    await R.robotsStateFor('https://stale.test', async () => good);
+    R._ageRobotsCacheEntry('https://stale.test', 2 * 60_000);
+    const down = { kind: 'unreachable' as const, reason: 'status 503', ttlMs: 120_000 };
+    const s = await R.robotsStateFor('https://stale.test', async () => down);
+    expect(s).toMatchObject({ kind: 'rules', ttlMs: R.ROBOTS_RETRY_TTL_MS });
+    // Past 30 days the copy is not used.
+    R._ageRobotsCacheEntry('https://stale.test', R.ROBOTS_STALE_MAX_MS);
+    await expect(R.robotsStateFor('https://stale.test', async () => down)).resolves.toMatchObject({ kind: 'unreachable' });
+  });
+
+  it('A16: every build ships with the check on (a fresh module, before the test setup touches it)', async () => {
+    vi.resetModules();
+    const fresh = await import('../../src/node/robots-txt.js');
+    expect(fresh._robotsTxtCheck.enabled).toBe(true);
   });
 });
 

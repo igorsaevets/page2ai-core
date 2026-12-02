@@ -21,6 +21,7 @@ import {
   FetchProtectionError,
   RobotsTxtError,
   _resetHostThrottle,
+  _waitForHost,
   fetchProtected,
 } from '../../src/node/fetch-protected.js';
 
@@ -196,5 +197,147 @@ describe('fetchProtected and robots.txt', () => {
     expect(err).not.toBeInstanceOf(RobotsTxtError);
     expect((err as Error).message).toContain('DNS resolution failed');
     expect(calls).toEqual([]);
+  });
+
+  // T336: what the T334 panel found (D:\AI_Scratch\web-to-md\t334-panel\READING.md).
+  it('A1: a refusal shows the group token and the rule encoded: no "HTTP 200 ", no closing quote', async () => {
+    stubFetch({ 'https://site.test/robots.txt': () => robots('User-agent: page2ai HTTP 200 OK\nDisallow: /x"y HTTP 200 OK\n') });
+    const err = await fetchProtected('https://site.test/x%22y%20HTTP%20200%20OK').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(RobotsTxtError);
+    const message = (err as Error).message;
+    expect(message).toContain('group "User-agent: page2ai", rule "Disallow: /x%22y%20HTTP%20200%20OK" (line 2)');
+    expect(message).not.toMatch(/\bHTTP \d{3} /);
+    expect((err as RobotsTxtError).refusal).toMatchObject({ agent: 'page2ai', rule: { path: '/x"y HTTP 200 OK' } });
+  });
+
+  it('A2: a redirect hop to a host whose robots.txt sets a Crawl-delay waits for that host, or is refused', async () => {
+    stubFetch({
+      'https://site.test/robots.txt': () => robots('User-agent: *\nDisallow:\n'),
+      'https://site.test/go': () => new Response(null, { status: 301, headers: { location: 'https://other.test/landing' } }),
+      'https://other.test/robots.txt': () => robots('User-agent: *\nCrawl-delay: 30\n'),
+      'https://other.test/landing': () => page(),
+    });
+    await _waitForHost('other.test');
+    const err = await fetchProtected('https://site.test/go').catch((e: unknown) => e);
+    expect((err as RobotsTxtError).refusal).toMatchObject({
+      kind: 'crawl-delay', robotsUrl: 'https://other.test/robots.txt', target: '/landing', crawlDelaySeconds: 30,
+    });
+    expect(calls).toEqual(['https://site.test/robots.txt', 'https://site.test/go', 'https://other.test/robots.txt']);
+  });
+
+  it('A2: a same-host redirect on a Crawl-delay host waits its turn inside the call', async () => {
+    stubFetch({
+      'https://site.test/robots.txt': () => robots('User-agent: *\nCrawl-delay: 2\n'),
+      'https://site.test/go': () => new Response(null, { status: 302, headers: { location: '/landing' } }),
+      'https://site.test/landing': () => page(),
+    });
+    const t0 = Date.now();
+    expect((await fetchProtected('https://site.test/go')).statusCode).toBe(200);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(1900);
+  });
+
+  it('A3: any wait for the host past the cap is refused at once, Crawl-delay or not, with no HTTP status', async () => {
+    _robotsTxtCheck.enabled = false;
+    stubFetch({ 'https://site.test/a': () => page() });
+    await _waitForHost('site.test', 30_000);
+    const t0 = Date.now();
+    const err = await fetchProtected('https://site.test/a').catch((e: unknown) => e);
+    expect(Date.now() - t0).toBeLessThan(1000);
+    expect(err).toBeInstanceOf(FetchProtectionError);
+    expect(err).not.toBeInstanceOf(RobotsTxtError);
+    expect((err as Error).message).toContain('the page was not requested');
+    expect((err as Error).message).not.toMatch(/\bHTTP \d{3} /);
+    expect(calls).toEqual([]);
+  });
+
+  it('A3: a call stopped while it waits for its host stops at once, and nothing is sent', async () => {
+    _robotsTxtCheck.enabled = false;
+    stubFetch({ 'https://site.test/a': () => page() });
+    await _waitForHost('site.test', 5_000);
+    const t0 = Date.now();
+    const err = await fetchProtected('https://site.test/a', { signal: AbortSignal.timeout(200) }).catch((e: unknown) => e);
+    expect(Date.now() - t0).toBeLessThan(900);
+    expect((err as Error).name).toBe('AbortError');
+    expect(calls).toEqual([]);
+  });
+
+  it('A9: a path a server would read as a disallowed one (// merged, %2F decoded) is refused', async () => {
+    stubFetch({ 'https://site.test/robots.txt': () => robots('User-agent: *\nDisallow: /private/\n') });
+    for (const url of ['https://site.test//private//doc', 'https://site.test/private%2Fdoc']) {
+      const err = await fetchProtected(url).catch((e: unknown) => e);
+      expect((err as RobotsTxtError).refusal, url).toMatchObject({ kind: 'disallowed', rule: { path: '/private/' } });
+      expect((err as Error).message).toContain('(read as /private/doc)');
+    }
+    expect(calls).toEqual(['https://site.test/robots.txt']);
+  });
+
+  it('A13: robots.txt follows at most five redirects; past them no rules apply (Google: as a 404)', async () => {
+    const answers: Record<string, Answer> = { 'https://site.test/a': () => page() };
+    for (let i = 0; i < 6; i++) {
+      const from = i === 0 ? 'https://site.test/robots.txt' : `https://site.test/r${i}`;
+      answers[from] = () => new Response(null, { status: 301, headers: { location: `https://site.test/r${i + 1}` } });
+    }
+    stubFetch(answers);
+    expect((await fetchProtected('https://site.test/a')).statusCode).toBe(200);
+    expect(calls.filter((u) => /\/r\d$/.test(u))).toHaveLength(5);
+  });
+
+  it('A15: a host written with its trailing dot shares the robots.txt of the host without it', async () => {
+    stubFetch({ 'https://site.test/robots.txt': () => robots('User-agent: *\nDisallow: /private\n') });
+    await expect(fetchProtected('https://site.test./private/x')).rejects.toBeInstanceOf(RobotsTxtError);
+    expect(calls).toEqual(['https://site.test/robots.txt']);
+  });
+
+  it('A17: robots.txt is asked for as text/plain, the page as a browser asks', async () => {
+    const accepts: Record<string, string> = {};
+    fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      accepts[url] = new Headers(init?.headers).get('accept') ?? '';
+      return url.endsWith('/robots.txt') ? robots('User-agent: *\nDisallow:\n') : page();
+    });
+    await fetchProtected('https://site.test/a');
+    expect(accepts['https://site.test/robots.txt']).toBe('text/plain,*/*;q=0.8');
+    expect(accepts['https://site.test/a']).toContain('text/html');
+  });
+
+  it('A19: a robots.txt max-age shortens how long it is kept', async () => {
+    let reads = 0;
+    stubFetch({
+      'https://site.test/robots.txt': () => {
+        reads++;
+        return new Response('User-agent: *\nDisallow:\n', {
+          status: 200, headers: { 'content-type': 'text/plain', 'cache-control': 'public, max-age=90' },
+        });
+      },
+      'https://site.test/a': () => page(),
+    });
+    await fetchProtected('https://site.test/a');
+    const realNow = Date.now.bind(Date);
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + 100_000);
+    try {
+      await fetchProtected('https://site.test/a');
+    } finally {
+      nowSpy.mockRestore();
+    }
+    expect(reads).toBe(2);
+  });
+
+  it('A20: a robots.txt that turns 503 keeps its last good rules for the site', async () => {
+    let down = false;
+    stubFetch({
+      'https://site.test/robots.txt': () => (down ? robots('', 503) : robots('User-agent: *\nDisallow: /private\n')),
+      'https://site.test/a': () => page(),
+    });
+    await fetchProtected('https://site.test/a');
+    down = true;
+    const realNow = Date.now.bind(Date);
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + 25 * 3_600_000);
+    try {
+      expect((await fetchProtected('https://site.test/a')).statusCode).toBe(200);
+      await expect(fetchProtected('https://site.test/private/x')).rejects.toMatchObject({ refusal: { kind: 'disallowed' } });
+    } finally {
+      nowSpy.mockRestore();
+    }
+    expect(calls.filter((u) => u.endsWith('/robots.txt'))).toHaveLength(2);
   });
 });
