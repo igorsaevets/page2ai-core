@@ -2,24 +2,35 @@
 
 All notable changes to `@page2ai/core`.
 
-## Unreleased
+## 0.4.31
 
 BL-74 (a), the owner's decision of 2026-12-01: Page2AI's own fetches follow robots.txt; the browser extension reads
-what the user opens and is not changed.
+what the user opens and is not changed. An eight-model review read the first version before release; what it found
+is fixed here.
 
 - **fetchProtected (and fetchAndConvert) follow robots.txt (RFC 9309).** Before a page request, the robots.txt of
-  its origin is read (cached 24 hours per origin), and again for every origin a redirect goes to. A path the
-  group for `Page2AI` (or `page2ai-core`; else `*`) disallows is not requested: `RobotsTxtError` names the group,
-  the rule and its line. A robots.txt answering 4xx means no rules; 5xx, 429 or no answer means the whole site is
-  closed (asked again after 2 minutes). The longest rule wins and Allow wins a tie; `*` and `$` are wildcards;
-  paths compare percent-encoded; 500 KiB of the file are read. The robots.txt request and certificate issuer
-  downloads are not checked.
+  its origin is read and cached per origin (24 hours, or the file's `Cache-Control: max-age` between one minute and
+  24 hours), and again for every origin a redirect goes to. A path the group for `Page2AI` (or `page2ai-core`; else
+  `*`) disallows is not requested: `RobotsTxtError` names the group's token, the rule (percent-encoded, at most 120
+  characters) and its line. A robots.txt answering 4xx means no rules; 5xx, 429 or no answer means the whole site is
+  closed (asked again after 2 minutes), unless a good copy read in the last 30 days is still in memory, which is used
+  meanwhile. robots.txt is asked for as `text/plain`, through at most 5 redirects (past them: no rules, as Google
+  reads it), and 500 KiB of it are read.
+- **Matching follows RFC 9309:** the longest rule wins and Allow wins a tie; `*` and `$` are wildcards in a rule and
+  characters in a URL (a rule names them `%2A` and `%24`); paths compare percent-encoded; `/robots.txt` is always
+  allowed. A path a server may read as a disallowed one (`//` merged, `%2F` decoded) is refused too.
+- **Lines are read as Google's parser reads them:** keys by their start, with Google's misspellings (`Disallowed:`),
+  a two-word line without a colon (`Disallow /x`), and `*` as the default group only alone or before a space (`*bot`
+  names no one). A rule path that starts with neither `/` nor `*` is no rule.
 - **Crawl-delay is kept.** Requests to one host are booked in order and spaced by the larger of one second and the
-  site's Crawl-delay; a request that would wait more than 10 s is refused (`RobotsTxtError`, `crawl-delay`, with
-  the wait), never sent early.
+  site's Crawl-delay (read as at most a day), at the first request and at every redirect hop whose robots.txt sets
+  one. A wait longer than 10 s is refused (`RobotsTxtError` `crawl-delay` with the wait, or a `FetchProtectionError`
+  when the site set no Crawl-delay), never sent early; a call stopped while it waits stops at once.
+- The cache keeps only the groups Page2AI reads, within an estimated 64 MiB; a full host map never forgets a booking
+  that still holds; `example.com.` shares the robots.txt of `example.com`.
 - The page timeout now starts at the first request, after the robots.txt read and the host's wait.
 - New exports: `RobotsTxtError`, `RobotsRefusal`, `CRAWL_DELAY_MAX_WAIT_MS`, `parseRobotsTxt`, `evaluateRobots`,
-  `ROBOTS_PRODUCT_TOKENS`, and the `reason` field of `FetchProtectionError`.
+  `ROBOTS_PRODUCT_TOKENS`, `FetchProtectionCode`, and the `reason` and `code` fields of `FetchProtectionError`.
 
 ## 0.4.30
 

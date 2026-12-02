@@ -91,6 +91,36 @@ The fetch refuses anything that is not public, on the URL and on every redirect 
 - Leaves out interface buttons. A `<button>` is a control, so its label («Copy page», «Search», a feedback «Yes», a code-sample switcher) is not converted, and neither is an icon-font glyph inside it. A button that holds the page's text is converted: the whole text of a heading or a table cell (an accordion's question, a sortable column's name), a button holding block content or an image that is not `aria-hidden`, a button inside a link or holding one, the term of a definition list or a `role="heading"` element it fills, an accordion's question that stands alone right before its panel, a label that the button's accessible name acts on (`aria-label="Copy command: npx …"` on a button showing the command), a disclosure's label (`aria-expanded` without `aria-haspopup`), a word of a sentence (a tooltip), and the selected tab of a tab list whose panels the converter cannot pair with it (the other tabs name content that is not in the page). The extension labels buttons instead (`[Button: …]`)
 - Extracts metadata into YAML frontmatter: `title`, `source`, `captured_at`, `language`, `description`, `canonical`, `og_title`, `og_description`, `author`, `published`, `extractor`, `extractor_version`
 
+## robots.txt
+
+`fetchProtected` and `fetchAndConvert`, the server path of Page2AI, follow
+[RFC 9309](https://www.rfc-editor.org/rfc/rfc9309.html) since 0.4.31. The browser extension reads what its user
+opens and does not read robots.txt.
+
+- **Names.** A group for `Page2AI` or `page2ai-core` applies (any case; the value's leading letters, digits, `_` and
+  `-`, so `Page2AI/1.0` counts); without one, the `*` group. RFC 9309 allows no digit in a product token: a parser
+  that stops at the digit reads the group as `Page`.
+- **To keep Page2AI off a site:**
+
+  ```
+  User-agent: Page2AI
+  Disallow: /
+  ```
+
+- **Statuses.** 2xx: the rules apply. 4xx other than 429: no rules. 5xx, 429, a timeout or a network error: the whole
+  site is closed until the file can be read (asked again after 2 minutes), unless a copy read in the last 30 days is
+  still in memory. More than 5 redirects: no rules.
+- **Caching.** 24 hours per origin, or the file's `Cache-Control: max-age` between one minute and 24 hours.
+- **Crawl-delay.** Requests to one host are spaced by the larger of one second and its Crawl-delay, at the first
+  request and at every redirect hop whose robots.txt sets one. Page2AI waits at most 10 seconds; a longer wait is
+  refused, never shortened.
+- **Where RFC 9309 and Google's parser differ:** keys are read as leniently as Google reads them (`Disallowed:`, a
+  two-word line without its colon, Google's misspellings); paths follow the RFC: a percent-encoded unreserved
+  character is decoded before matching (Google's library does not), and `/index.html` is not read as `/` (a
+  Google-only rule).
+- A refusal is a `RobotsTxtError` (`refusal.kind`: `disallowed`, `unreachable` or `crawl-delay`) whose message names
+  the rule and its line; the page itself is not requested.
+
 ## What it does NOT do
 
 - No tab/dropdown expansion (browser-only interactive machinery)
