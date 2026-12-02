@@ -83,11 +83,14 @@ import {
   type RobotsState,
 } from './robots-txt.js';
 import { CRAWL_DELAY_MAX_WAIT_MS, HOST_MIN_INTERVAL_MS, bookHost, hostWaitMs, sleep } from './host-throttle.js';
+import { emitFetchLog, getFetchLogSink, logUrl, type FetchLogEntry, type FetchLogRedirect } from './fetch-log.js';
 
 export interface FetchProtectedOptions extends FetchPolicyOptions {
   timeoutMs?: number;
   maxBytes?: number;
   userAgent?: string;
+  /** The Accept-Language of a page request; default DEFAULT_ACCEPT_LANGUAGE, '' sends none (P2A-116). */
+  acceptLanguage?: string;
   acceptContentTypes?: RegExp;
   /** Stops the fetch like its timeout does. Default: the signal of an enclosing runWithFetchSignal(). */
   signal?: AbortSignal;
@@ -101,7 +104,12 @@ export interface FetchProtectedResult {
   statusCode: number;
 }
 
-export const DEFAULT_UA = `page2ai-core/${CORE_VERSION} (+https://github.com/igorsaevets/page2ai-core)`;
+// The product token stays `page2ai-core` (rules sites wrote for it keep matching); the link names the page that
+// tells a site owner what this fetcher is and how to keep it out (RFC 9309 2.2.1; DECISIONS T338).
+export const DEFAULT_UA = `page2ai-core/${CORE_VERSION} (+https://page2ai.net/fetcher/)`;
+// Firefox's default for an en-US install. With no Accept-Language a site picks the language itself: Google's
+// developer pages answered core in Polish (T334) and in Chinese (T339) (P2A-116).
+export const DEFAULT_ACCEPT_LANGUAGE = 'en-US,en;q=0.5';
 const DEFAULT_TIMEOUT = 15000;
 const DEFAULT_MAX_BYTES = 10 * 1024 * 1024;  // 10 MB
 const DEFAULT_ACCEPT = /^(text\/html|text\/markdown|text\/x-markdown|text\/plain|application\/xhtml\+xml)/i;
@@ -179,12 +187,17 @@ export class TlsCertificateError extends FetchProtectionError {
 /**
  * Why robots.txt kept a page from being requested; `target` is the refused path and query, `agent` the product
  * token of the group (never the line as written), `readAs` the form of the path the rule matched when it was not
- * the path itself (merged slashes or a decoded %2F).
+ * the path itself (merged slashes or a decoded %2F), `redirected` true when the refused URL is a redirect hop of
+ * the requested one (P2A-119). `unreachable` is no longer raised (0.4.32): a robots.txt that cannot be read writes
+ * no rule, so the page is requested.
  */
 export type RobotsRefusal =
-  | { kind: 'disallowed'; robotsUrl: string; target: string; agent: string; rule: RobotsRule; readAs?: string }
+  | { kind: 'disallowed'; robotsUrl: string; target: string; agent: string; rule: RobotsRule; readAs?: string; redirected?: true }
   | { kind: 'unreachable'; robotsUrl: string; target: string; reason: string }
-  | { kind: 'crawl-delay'; robotsUrl: string; target: string; agent: string; crawlDelaySeconds: number; retryAfterMs: number };
+  | {
+    kind: 'crawl-delay'; robotsUrl: string; target: string; agent: string; crawlDelaySeconds: number;
+    retryAfterMs: number; redirected?: true;
+  };
 
 const SHOWN_PATH_MAX = 120;
 
@@ -200,8 +213,14 @@ const describeRobotsRefusal = (r: RobotsRefusal): string => {
   const site = new URL(r.robotsUrl).origin;
   if (r.kind === 'disallowed') {
     const readAs = r.readAs === undefined ? '' : ` (read as ${shownPath(r.readAs)})`;
-    return `robots.txt of ${site} disallows ${shownPath(r.target)}${readAs} for Page2AI: group "User-agent: ` +
-      `${r.agent}", rule "${r.rule.allow ? 'Allow' : 'Disallow'}: ${shownPath(r.rule.path)}" (line ${r.rule.line}); ` +
+    const rule = `group "User-agent: ${r.agent}", rule "${r.rule.allow ? 'Allow' : 'Disallow'}: ` +
+      `${shownPath(r.rule.path)}" (line ${r.rule.line})`;
+    // A hop: the requested page sent Page2AI elsewhere (often a bot wall), and that address is the one refused.
+    if (r.redirected) {
+      return `the requested page redirected to ${site}${shownPath(r.target)}, and robots.txt of ${site} disallows ` +
+        `that path${readAs} for Page2AI: ${rule}; the redirect was not followed (RFC 9309)`;
+    }
+    return `robots.txt of ${site} disallows ${shownPath(r.target)}${readAs} for Page2AI: ${rule}; ` +
       'the page was not requested (RFC 9309)';
   }
   if (r.kind === 'unreachable') {
@@ -210,9 +229,14 @@ const describeRobotsRefusal = (r: RobotsRefusal): string => {
       `${ROBOTS_RETRY_TTL_MS / 60000} minutes`;
   }
   const s = Math.ceil(r.retryAfterMs / 1000);
-  return `robots.txt of ${site} asks for ${r.crawlDelaySeconds} s between requests (Crawl-delay, group "User-agent: ` +
-    `${r.agent}"), and the next free start is ${s} s away, longer than this request can wait (at most ` +
-    `${CRAWL_DELAY_MAX_WAIT_MS / 1000} s); ${shownPath(r.target)} was not requested`;
+  const delay = `asks for ${r.crawlDelaySeconds} s between requests (Crawl-delay, group "User-agent: ${r.agent}"), ` +
+    `and the next free start is ${s} s away, longer than this request can wait (at most ` +
+    `${CRAWL_DELAY_MAX_WAIT_MS / 1000} s)`;
+  if (r.redirected) {
+    return `the requested page redirected to ${site}${shownPath(r.target)}, and robots.txt of ${site} ${delay}; ` +
+      'the redirect was not followed';
+  }
+  return `robots.txt of ${site} ${delay}; ${shownPath(r.target)} was not requested`;
 };
 
 /** robots.txt (RFC 9309) kept the page from being requested (robots-txt.ts). */
@@ -297,6 +321,29 @@ export const _createPinnedAgent = createPinnedAgent;
 
 // The per-host throttle lives in host-throttle.ts.
 export { CRAWL_DELAY_MAX_WAIT_MS, _bookedHosts, _resetHostThrottle, _waitForHost } from './host-throttle.js';
+
+/** What a page fetch went through, for the logs (fetch-log.ts). */
+interface FetchTrack {
+  /** Every redirect followed, in order. */
+  redirects: FetchLogRedirect[];
+  /** robots.txt files that could not be read (no rule applied). */
+  robotsUnread: { file: string; reason: string }[];
+  /** The last URL requested or refused. */
+  lastUrl?: string;
+  /** The last answer that was not a redirect. */
+  answer?: { status: number; headers: Record<string, string> };
+}
+
+// Answer headers a log keeps: the ones that tell a bot wall, a rate limit or a sign-in from an error.
+const LOGGED_HEADERS = ['server', 'content-type', 'retry-after', 'cf-mitigated', 'x-amzn-waf-action', 'www-authenticate'];
+const loggedHeaders = (h: Headers): Record<string, string> => {
+  const out: Record<string, string> = {};
+  for (const name of LOGGED_HEADERS) {
+    const v = h.get(name);
+    if (v) out[name] = v.slice(0, 200);
+  }
+  return out;
+};
 
 interface RawFetchResult {
   body: Buffer;
@@ -409,6 +456,8 @@ const checkRobotsTxt = async (
   rawUrl: string,
   opts: FetchProtectedOptions,
   signal: AbortSignal,
+  redirected: boolean,
+  track?: FetchTrack,
 ): Promise<{ robotsUrl: string; decision?: RobotsDecision }> => {
   const origin = robotsOrigin(target);
   const robotsUrl = `${origin}/robots.txt`;
@@ -416,8 +465,13 @@ const checkRobotsTxt = async (
   // The robots.txt URI is implicitly allowed (2.2.2), however it is written.
   if (normalizeRobotsUrlPath(path) === '/robots.txt') return { robotsUrl };
   const state = await robotsStateFor(origin, () => loadRobotsTxt(robotsUrl, opts), signal);
+  // Only a rule written in the file keeps a page out (the owner, T339). A file that cannot be read (5xx, 429, no
+  // answer) writes none: the page is requested, and the log says the file was not read. RFC 9309 2.3.1.4 asks a
+  // crawler for complete disallow here; Page2AI fetches one page a person asked for (the fetcher page says so).
+  // The last good copy of the last 30 days still applies (robotsStateFor keeps it as 'rules').
   if (state.kind === 'unreachable') {
-    throw new RobotsTxtError({ kind: 'unreachable', robotsUrl, target: path, reason: state.reason }, rawUrl);
+    track?.robotsUnread.push({ file: robotsUrl, reason: state.reason });
+    return { robotsUrl };
   }
   if (state.kind === 'none') return { robotsUrl };
   const decision = evaluateRobots(state.robots, path);
@@ -438,6 +492,7 @@ const checkRobotsTxt = async (
       agent: refused.decision.agent ?? '*',
       rule: refused.decision.rule,
       ...(refused.readAs === undefined ? {} : { readAs: refused.readAs }),
+      ...(redirected ? { redirected: true as const } : {}),
     }, rawUrl);
   }
   return { robotsUrl, decision };
@@ -448,10 +503,12 @@ const fetchProtectedRaw = async (
   rawUrl: string,
   opts: FetchProtectedOptions,
   mode: FetchMode,
+  track?: FetchTrack,
 ): Promise<RawFetchResult> => {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT;
   const maxBytes = opts.maxBytes ?? DEFAULT_MAX_BYTES;
   const ua = opts.userAgent ?? DEFAULT_UA;
+  const acceptLanguage = opts.acceptLanguage ?? DEFAULT_ACCEPT_LANGUAGE;
   const accept = opts.acceptContentTypes ?? DEFAULT_ACCEPT;
   // Before any wait or request: a policy that does not parse fails the call (fetch-policy.ts).
   const policy = resolveFetchPolicy(opts);
@@ -509,8 +566,9 @@ const fetchProtectedRaw = async (
       // The robots.txt of this hop's origin, before any request to it (RFC 9309); then the host's turn: always at
       // the first hop, at a later hop when its robots.txt sets a Crawl-delay (see host-throttle.ts).
       let robots: { robotsUrl: string; decision?: RobotsDecision } | undefined;
+      if (track) track.lastUrl = currentUrl;
       if (mode === 'page' && _robotsTxtCheck.enabled) {
-        robots = await checkRobotsTxt(parsed, rawUrl, opts, controller.signal);
+        robots = await checkRobotsTxt(parsed, rawUrl, opts, controller.signal, hops > 0, track);
       }
       const crawlDelaySeconds = robots?.decision?.crawlDelaySeconds;
       if (mode !== 'robots' && (hops === 0 || crawlDelaySeconds !== undefined)) {
@@ -526,6 +584,7 @@ const fetchProtectedRaw = async (
               agent: robots.decision?.agent ?? '*',
               crawlDelaySeconds,
               retryAfterMs: waitMs,
+              ...(hops > 0 ? { redirected: true as const } : {}),
             }, rawUrl);
           }
           throw new FetchProtectionError(
@@ -554,6 +613,7 @@ const fetchProtectedRaw = async (
             headers: {
               'user-agent': ua,
               accept: mode === 'robots' ? ROBOTS_ACCEPT : BROWSER_ACCEPT,
+              ...(mode === 'page' && acceptLanguage ? { 'accept-language': acceptLanguage } : {}),
             },
             redirect: 'manual',
             dispatcher,
@@ -644,6 +704,7 @@ const fetchProtectedRaw = async (
         } catch {
           throw new FetchProtectionError(`unparseable redirect Location "${location}"`, rawUrl, 'redirect');
         }
+        track?.redirects.push({ from: currentUrl, status: resp.status, to: nextUrl });
         currentUrl = nextUrl;
         continue;
       }
@@ -652,6 +713,7 @@ const fetchProtectedRaw = async (
 
     const finalUrl = currentUrl;
     const contentType = resp.headers.get('content-type') || '';
+    if (track) track.answer = { status: resp.status, headers: loggedHeaders(resp.headers) };
     // A robots.txt request: the status is the answer (loadRobotsTxt), so it is returned, not thrown.
     if (mode === 'robots' && !resp.ok) {
       try { await resp.body?.cancel(); } catch { /* best effort */ }
@@ -715,11 +777,117 @@ const fetchProtectedRaw = async (
   }
 };
 
+// The error and its causes, outermost first, and the first error code on the way (Node, undici, OpenSSL). The
+// codes FetchProtectionError carries ('redirect', 'dns'...) are its own categories and become the log's reason.
+const causeChain = (e: unknown): { causes: string[]; code?: string } => {
+  const causes: string[] = [];
+  let code: string | undefined;
+  for (let x: unknown = e, depth = 0; x && depth < 5; x = (x as { cause?: unknown }).cause, depth++) {
+    const c = (x as { code?: unknown }).code;
+    const own = x instanceof FetchProtectionError;
+    if (code === undefined && typeof c === 'string' && !own) code = c;
+    const name = x instanceof Error ? x.name : typeof x;
+    const msg = x instanceof Error ? x.message : String(x);
+    causes.push(`${name}${typeof c === 'string' && !own ? ` [${c}]` : ''}: ${msg}`.slice(0, 300));
+  }
+  return code === undefined ? { causes } : { causes, code };
+};
+
+// The step a failed page fetch stopped at (fetch-log.ts lists them).
+const failureReason = (e: unknown): string => {
+  if (isAbortError(e)) return 'timeout';
+  if (e instanceof TlsCertificateError || isTlsNegotiationFailure(e)) return 'tls';
+  if (e instanceof FetchProtectionError) {
+    if (e.code === 'redirect') return 'redirects';
+    if (e.code === 'dns') return 'dns';
+    if (e.code === 'ssrf') return 'blocked-address';
+    if (e.code === 'no-body') return 'no-body';
+    if (e.reason.startsWith('HTTP ')) return 'http-status';
+    if (e.reason.startsWith('content-type ')) return 'content-type';
+    if (e.reason.startsWith('response body exceeds')) return 'too-large';
+    if (e.reason.startsWith('requests to ')) return 'host-queue';
+    return 'other';
+  }
+  if (e instanceof TypeError && /fetch failed/i.test(e.message)) return 'network';
+  return 'other';
+};
+
+// One line for refused.jsonl or failed.jsonl (fetch-log.ts), when a sink is set. A fetch the caller stopped is
+// not the site's doing and is not logged.
+const logFetchOutcome = (
+  e: unknown,
+  rawUrl: string,
+  opts: FetchProtectedOptions,
+  track: FetchTrack,
+  startedAt: number,
+): void => {
+  if (!getFetchLogSink()) return;
+  if ((opts.signal ?? currentFetchSignal())?.aborted) return;
+  const url = logUrl(rawUrl);
+  let site = '';
+  try { site = new URL(rawUrl).hostname; } catch { /* not a URL: site stays empty */ }
+  const base = {
+    time: new Date().toISOString(),
+    url,
+    site,
+    elapsed_ms: Date.now() - startedAt,
+    user_agent: opts.userAgent ?? DEFAULT_UA,
+    core: CORE_VERSION,
+  };
+  const last = track.lastUrl === undefined ? undefined : logUrl(track.lastUrl);
+  const extra: Pick<FetchLogEntry, 'final_url' | 'redirects'> = {};
+  if (last !== undefined && last !== url) extra.final_url = last;
+  if (track.redirects.length > 0) {
+    extra.redirects = track.redirects.map((r) => ({ from: logUrl(r.from), status: r.status, to: logUrl(r.to) }));
+  }
+  if (e instanceof RobotsTxtError && e.refusal.kind !== 'unreachable') {
+    const r = e.refusal;
+    emitFetchLog({
+      ...base,
+      kind: 'refused',
+      reason: r.kind === 'disallowed' ? 'robots.txt Disallow' : 'robots.txt Crawl-delay',
+      message: e.reason,
+      ...extra,
+      robots: r.kind === 'disallowed'
+        ? { file: r.robotsUrl, group: `User-agent: ${r.agent}`, rule: `${r.rule.allow ? 'Allow' : 'Disallow'}: ${r.rule.path}`, line: r.rule.line }
+        : { file: r.robotsUrl, group: `User-agent: ${r.agent}`, crawl_delay_s: r.crawlDelaySeconds, retry_after_s: Math.ceil(r.retryAfterMs / 1000) },
+    });
+    return;
+  }
+  const reason = failureReason(e);
+  const { causes, code } = causeChain(e);
+  const entry: FetchLogEntry = {
+    ...base,
+    kind: 'failed',
+    reason,
+    message: reason === 'timeout'
+      ? `no complete answer within ${(opts.timeoutMs ?? DEFAULT_TIMEOUT) / 1000} s`
+      : e instanceof FetchProtectionError ? e.reason : e instanceof Error ? e.message : String(e),
+    ...extra,
+    causes,
+    ...(e instanceof TlsCertificateError ? { code: e.failure.kind } : code === undefined ? {} : { code }),
+  };
+  if (track.answer && ['http-status', 'content-type', 'too-large', 'no-body'].includes(reason)) {
+    entry.status = track.answer.status;
+    if (Object.keys(track.answer.headers).length > 0) entry.headers = track.answer.headers;
+  }
+  if (track.robotsUnread.length > 0) entry.robots_unread = track.robotsUnread;
+  emitFetchLog(entry);
+};
+
 export const fetchProtected = async (
   rawUrl: string,
   opts: FetchProtectedOptions = {},
 ): Promise<FetchProtectedResult> => {
-  const r = await fetchProtectedRaw(rawUrl, opts, 'page');
+  const startedAt = Date.now();
+  const track: FetchTrack = { redirects: [], robotsUnread: [] };
+  let r: RawFetchResult;
+  try {
+    r = await fetchProtectedRaw(rawUrl, opts, 'page', track);
+  } catch (e) {
+    try { logFetchOutcome(e, rawUrl, opts, track, startedAt); } catch { /* a log never changes the outcome */ }
+    throw e;
+  }
   return {
     text: stripBom(r.body.toString('utf-8')),
     finalUrl: r.finalUrl,
