@@ -12,7 +12,7 @@
 // its users not to keep the URLs they ask for. A user name and password in a URL are never written.
 // A sink never changes a fetch: it is called after the outcome is known, and whatever it throws is dropped.
 
-import { appendFile, mkdir, rename, stat } from 'node:fs/promises';
+import { appendFileSync, mkdirSync, renameSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 export type FetchLogKind = 'refused' | 'failed';
@@ -148,41 +148,38 @@ export interface JsonlSinkOptions {
 }
 
 /**
- * A sink that appends to `<dir>/refused.jsonl` and `<dir>/failed.jsonl`, creating the folder on first use. Writes
- * from one process are queued per file, so a rotation never races a write; a write that fails is dropped.
+ * A sink that appends to `<dir>/refused.jsonl` and `<dir>/failed.jsonl`, creating the folder on first use. The
+ * write is synchronous (0.4.33): the line is on disk before the fetch's error reaches the caller, so a process that
+ * exits right after answering (an MCP server whose client closed it) loses nothing; 0.4.32 queued the write and its
+ * live check found both files empty. One line is about 1 KB and only a page not read writes one. A write that fails
+ * is dropped.
  */
-// Every queued write of every jsonl sink, so flushFetchLog can wait for them.
-const pendingWrites = new Set<Promise<void>>();
-
 export const jsonlFetchLogSink = (dir: string, opts: JsonlSinkOptions = {}): FetchLogSink => {
   const maxBytes = opts.maxBytes ?? FETCH_LOG_MAX_BYTES;
-  const queues = new Map<string, Promise<void>>();
-  let made: Promise<unknown> | undefined;
-  const write = async (name: string, line: string): Promise<void> => {
-    made ??= mkdir(dir, { recursive: true });
-    await made;
-    const file = join(dir, `${name}.jsonl`);
-    const size = await stat(file).then((s) => s.size, () => 0);
-    if (size > 0 && size + Buffer.byteLength(line) > maxBytes) {
-      await rename(file, join(dir, `${name}.1.jsonl`)).catch(() => {});
-    }
-    await appendFile(file, line, 'utf8');
-  };
+  let made = false;
   return (entry) => {
     const shown = opts.urls === 'host' ? hostOnlyEntry(entry) : entry;
     const line = JSON.stringify(shown) + '\n';
-    const name = entry.kind;
-    const next = (queues.get(name) ?? Promise.resolve()).then(() => write(name, line)).catch(() => {});
-    queues.set(name, next);
-    pendingWrites.add(next);
-    void next.then(() => pendingWrites.delete(next));
+    const file = join(dir, `${entry.kind}.jsonl`);
+    try {
+      if (!made) {
+        mkdirSync(dir, { recursive: true });
+        made = true;
+      }
+      let size = 0;
+      try { size = statSync(file).size; } catch { /* no file yet */ }
+      if (size > 0 && size + Buffer.byteLength(line) > maxBytes) {
+        try { renameSync(file, join(dir, `${entry.kind}.1.jsonl`)); } catch { /* another process moved it */ }
+      }
+      appendFileSync(file, line, 'utf8');
+    } catch {
+      /* a log that cannot be written never changes a fetch */
+    }
   };
 };
 
-/** Waits until every queued write of every jsonl sink has finished (tests, and a process about to exit). */
-export const flushFetchLog = async (): Promise<void> => {
-  while (pendingWrites.size > 0) await Promise.all([...pendingWrites]);
-};
+/** Kept for callers of 0.4.32: writes are synchronous since 0.4.33, so there is nothing to wait for. */
+export const flushFetchLog = async (): Promise<void> => {};
 
 /** The sink the environment asks for: PAGE2AI_LOG_DIR (and PAGE2AI_LOG_URLS=host), or none. */
 export const fetchLogSinkFromEnv = (env: NodeJS.ProcessEnv = process.env): FetchLogSink | undefined => {

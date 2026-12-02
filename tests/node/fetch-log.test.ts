@@ -218,6 +218,16 @@ describe('fetch logs, User-Agent, Accept-Language', () => {
       expect(JSON.parse(await readFile(join(dir, 'refused.jsonl'), 'utf8'))).toMatchObject({ url: 'site.test' });
     });
 
+    // 0.4.33: the live check of 0.4.32 found both files empty: the MCP server exited right after its answer and the
+    // queued asynchronous append never ran. The line must be on disk when the fetch's error reaches the caller.
+    it('the line is on disk when fetchProtected rejects, with no flush', async () => {
+      setFetchLogSink(jsonlFetchLogSink(dir));
+      stubFetch({ 'https://site.test/robots.txt': () => robots('', 404), 'https://site.test/a': () => page(500) });
+      await expect(fetchProtected('https://site.test/a')).rejects.toThrow(/HTTP 500/);
+      const { readFileSync } = await import('node:fs');
+      expect(JSON.parse(readFileSync(join(dir, 'failed.jsonl'), 'utf8'))).toMatchObject({ kind: 'failed', status: 500 });
+    });
+
     it('a page fetch with the file sink set writes its refusal to disk', async () => {
       setFetchLogSink(jsonlFetchLogSink(dir));
       stubFetch({ 'https://site.test/robots.txt': () => robots('User-agent: Page2AI\nDisallow: /\n') });

@@ -2,6 +2,13 @@
 
 All notable changes to `@page2ai/core`.
 
+## 0.4.33
+
+- **The log line is on disk when the fetch fails.** 0.4.32 queued the write of `refused.jsonl` and `failed.jsonl`;
+  its live check through the installed MCP server found both files empty, because the server exited right after
+  answering and the queued write never ran. `jsonlFetchLogSink` now writes synchronously (one line of about 1 KB,
+  only for a page not read); `flushFetchLog` stays and resolves at once.
+
 ## 0.4.32
 
 - **The User-Agent links the page for site owners**: `page2ai-core/<version> (+https://page2ai.net/fetcher/)`. The
