@@ -170,14 +170,16 @@ setRequestSigner(signer);
 // Serve signer.directoryResponse(req.headers.host) at /.well-known/http-message-signatures-directory.
 ```
 
-Each request carries `Signature-Agent`, `Signature-Input` and `Signature`, covering `@authority` and
-`Signature-Agent`, with `created`, `expires` (60 s by default), a 64-byte nonce, `keyid` (the key's JWK thumbprint)
-and `tag="web-bot-auth"`. `Signature-Agent` is sent as a bare string by default (`"https://bot.example"`), the form
-Cloudflare verifies today; `signatureAgentForm: 'dictionary'` sends the form of draft-ietf-webbotauth-httpsig-protocol
-(`sig1="https://bot.example/.well-known/http-message-signatures-directory"`). `directoryResponse` returns the JWK Set
-with its media type, `Content-Digest` and two signatures (Cloudflare's `("@authority";req)` and the draft's possession
-proof over `@authority` and `content-digest`), and returns nothing for a Host that is not the signer's own, so the
-key set cannot be re-served as another host's.
+Each request carries `Signature-Agent`, `Signature-Input` and `Signature`, covering `@method`, `@authority`, `@path`
+and `Signature-Agent` (`cover: 'authority'` signs `@authority` alone, the draft's minimum), with `created` (5 s back,
+for clock skew), `expires` (60 s after signing by default, at most an hour), a 64-byte nonce, `keyid` (the key's JWK
+thumbprint) and `tag="web-bot-auth"`. `Signature-Agent` is sent as a bare string by default (`"https://bot.example"`),
+the form Cloudflare documents; `signatureAgentForm: 'dictionary'` sends the form of draft-ietf-webbotauth-httpsig-protocol
+(`sig1="https://bot.example/.well-known/http-message-signatures-directory"`). A verifier that follows the draft fetches a
+bare-string agent's key set from the origin itself, so serve the directory at the origin's root as well when it is free.
+`directoryResponse` returns the JWK Set with its media type, `Content-Digest` and one possession proof for the key, over
+`"@authority";req` and `content-digest` (valid for 24 hours, cached for one), and returns nothing for a Host that is not
+a plain host[:port] naming the signer's own, so the key set cannot be re-served as another host's.
 
 ## What it does NOT do
 

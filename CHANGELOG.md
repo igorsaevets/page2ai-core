@@ -13,6 +13,14 @@ All notable changes to `@page2ai/core`.
   vectors of draft-ietf-webbotauth-httpsig-protocol-01 (each published signature verifies over the base core builds)
   and end to end against Cloudflare Research's reference verifier (both forms `valid`, its directory fetched from a
   server running `directoryResponse`). Nothing changes for a program that does not call `setRequestSigner`.
+- **Web Bot Auth, after a review panel (T342).** Requests now cover `@method`, `@authority` and `@path` (the draft's
+  SHOULD; `cover: 'authority'` keeps the minimum); `created` is set 5 s back so a verifier whose clock is behind does not
+  reject it as created in the future; `expiresInSeconds` is capped at 3600. The key directory carries ONE possession proof
+  over `"@authority";req` and `content-digest`, valid 24 hours: the earlier response put a narrower Cloudflare-style
+  signature first, and Cloudflare's research verifier, which takes the first signature for the key, rejected the proof
+  (`Required component "content-digest" is absent`, reproduced with Cloudflare's own libraries). Only page and robots.txt
+  requests are signed (an allowlist), and the directory refuses a Host that is not a plain host[:port]. Cloudflare's
+  production parser (crawltest.com) accepted the string and dictionary forms and the wider cover with an unknown key.
 
 ## 0.4.33
 

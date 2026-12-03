@@ -262,6 +262,7 @@ export {
   getRequestSigner,
   setRequestSigner,
   type SignatureAgentForm,
+  type SignatureCover,
   type WebBotAuthPublicJwk,
   type WebBotAuthSigner,
   type WebBotAuthSignerOptions,
