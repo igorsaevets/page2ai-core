@@ -2,6 +2,25 @@
 
 All notable changes to `@page2ai/core`.
 
+## 0.4.34
+
+- **Signed requests (Web Bot Auth), off by default.** `createWebBotAuthSigner` + `setRequestSigner` sign the page and
+  robots.txt requests `fetchProtected` sends over https (not certificate issuer downloads, not plain http) with an
+  Ed25519 key the program supplies: RFC 9421 signatures over `@method`, `@authority`, `@path` and `Signature-Agent`
+  (`cover: 'authority'` keeps the draft's minimum, `@authority` and `Signature-Agent`), `tag="web-bot-auth"`, `keyid` =
+  JWK thumbprint, a fresh nonce per request, `created` set 5 s back (a verifier whose clock is behind rejects a
+  signature created in the future) and a 60 s lifetime (`expiresInSeconds`, at most 3600). `Signature-Agent` goes as a
+  bare string by default, the form Cloudflare's docs ask for, or as the dictionary of
+  draft-ietf-webbotauth-httpsig-protocol-01. Nothing changes for a program that does not call `setRequestSigner`.
+- **The signed key directory.** `directoryResponse` serves the key set for the signer's own host only and refuses a
+  Host that is not a plain host[:port]. It carries one possession proof per key over `"@authority";req` and
+  `content-digest` (draft -01 Appendix B, and what Cloudflare's directory validator requires), valid 24 hours and
+  cached 1 hour.
+- Checked against the draft's Ed25519 test vectors; Cloudflare's own libraries (npm web-bot-auth 0.2.0,
+  http-message-sig 0.3.0) accept the signed requests and the directory and reject the negative controls (another
+  path, another method, a future `created`, an expired signature, a changed directory body); Cloudflare's production
+  parser (crawltest.com) answered 401, well-formed with an unknown key, for both header forms and the wider cover.
+
 ## 0.4.33
 
 - **The log line is on disk when the fetch fails.** 0.4.32 queued the write of `refused.jsonl` and `failed.jsonl`;

@@ -152,6 +152,35 @@ that tells its users it keeps no full URL. A URL's user name, password and fragm
 5 MB is moved to `<name>.1.jsonl` (replacing the older one). A fetch the caller stopped is not logged, and a log that
 cannot be written never changes a fetch.
 
+## Signed requests (Web Bot Auth)
+
+Off by default: core signs nothing and reads no key from the environment. A program that holds its own Ed25519 key
+can sign every https request `fetchProtected` sends (robots.txt reads and pages; never a certificate issuer download,
+never plain http) with HTTP Message Signatures (RFC 9421), so a site can tell that program from anyone who copies its
+User-Agent:
+
+```ts
+import { createWebBotAuthSigner, setRequestSigner } from '@page2ai/core';
+
+const signer = createWebBotAuthSigner({
+  privateKey: process.env.MY_ED25519_JWK!, // a private JWK (JSON), a PKCS#8 PEM or a KeyObject
+  signatureAgent: 'https://bot.example',  // the https origin that serves the key directory
+});
+setRequestSigner(signer);
+// Serve signer.directoryResponse(req.headers.host) at /.well-known/http-message-signatures-directory.
+```
+
+Each request carries `Signature-Agent`, `Signature-Input` and `Signature`, covering `@method`, `@authority`, `@path`
+and `Signature-Agent` (`cover: 'authority'` signs `@authority` alone, the draft's minimum), with `created` (5 s back,
+for clock skew), `expires` (60 s after signing by default, at most an hour), a 64-byte nonce, `keyid` (the key's JWK
+thumbprint) and `tag="web-bot-auth"`. `Signature-Agent` is sent as a bare string by default (`"https://bot.example"`),
+the form Cloudflare documents; `signatureAgentForm: 'dictionary'` sends the form of draft-ietf-webbotauth-httpsig-protocol
+(`sig1="https://bot.example/.well-known/http-message-signatures-directory"`). A verifier that follows the draft fetches a
+bare-string agent's key set from the origin itself, so serve the directory at the origin's root as well when it is free.
+`directoryResponse` returns the JWK Set with its media type, `Content-Digest` and one possession proof for the key, over
+`"@authority";req` and `content-digest` (valid for 24 hours, cached for one), and returns nothing for a Host that is not
+a plain host[:port] naming the signer's own, so the key set cannot be re-served as another host's.
+
 ## What it does NOT do
 
 - No tab/dropdown expansion (browser-only interactive machinery)

@@ -44,6 +44,7 @@
 // mojibake); a later release may add it via `fetch-charset-detection`.
 
 import { Agent, ProxyAgent } from 'undici';
+import { requestSignatureHeaders } from './web-bot-auth.js';
 import {
   assertSafeUrl,
   resolveAndValidate,
@@ -614,6 +615,8 @@ const fetchProtectedRaw = async (
               'user-agent': ua,
               accept: mode === 'robots' ? ROBOTS_ACCEPT : BROWSER_ACCEPT,
               ...(mode === 'page' && acceptLanguage ? { 'accept-language': acceptLanguage } : {}),
+              // Web Bot Auth (web-bot-auth.ts): only when a program set a signer; a fresh signature per send.
+              ...requestSignatureHeaders(parsed, mode),
             },
             redirect: 'manual',
             dispatcher,
