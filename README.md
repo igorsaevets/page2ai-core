@@ -152,6 +152,33 @@ that tells its users it keeps no full URL. A URL's user name, password and fragm
 5 MB is moved to `<name>.1.jsonl` (replacing the older one). A fetch the caller stopped is not logged, and a log that
 cannot be written never changes a fetch.
 
+## Signed requests (Web Bot Auth)
+
+Off by default: core signs nothing and reads no key from the environment. A program that holds its own Ed25519 key
+can sign every https request `fetchProtected` sends (robots.txt reads and pages; never a certificate issuer download,
+never plain http) with HTTP Message Signatures (RFC 9421), so a site can tell that program from anyone who copies its
+User-Agent:
+
+```ts
+import { createWebBotAuthSigner, setRequestSigner } from '@page2ai/core';
+
+const signer = createWebBotAuthSigner({
+  privateKey: process.env.MY_ED25519_JWK!, // a private JWK (JSON), a PKCS#8 PEM or a KeyObject
+  signatureAgent: 'https://bot.example',  // the https origin that serves the key directory
+});
+setRequestSigner(signer);
+// Serve signer.directoryResponse(req.headers.host) at /.well-known/http-message-signatures-directory.
+```
+
+Each request carries `Signature-Agent`, `Signature-Input` and `Signature`, covering `@authority` and
+`Signature-Agent`, with `created`, `expires` (60 s by default), a 64-byte nonce, `keyid` (the key's JWK thumbprint)
+and `tag="web-bot-auth"`. `Signature-Agent` is sent as a bare string by default (`"https://bot.example"`), the form
+Cloudflare verifies today; `signatureAgentForm: 'dictionary'` sends the form of draft-ietf-webbotauth-httpsig-protocol
+(`sig1="https://bot.example/.well-known/http-message-signatures-directory"`). `directoryResponse` returns the JWK Set
+with its media type, `Content-Digest` and two signatures (Cloudflare's `("@authority";req)` and the draft's possession
+proof over `@authority` and `content-digest`), and returns nothing for a Host that is not the signer's own, so the
+key set cannot be re-served as another host's.
+
 ## What it does NOT do
 
 - No tab/dropdown expansion (browser-only interactive machinery)

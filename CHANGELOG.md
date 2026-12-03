@@ -2,6 +2,18 @@
 
 All notable changes to `@page2ai/core`.
 
+## Unreleased
+
+- **Signed requests (Web Bot Auth), off by default.** `createWebBotAuthSigner` + `setRequestSigner` sign every https
+  request `fetchProtected` sends (robots.txt reads and pages, not certificate issuer downloads, not plain http) with
+  an Ed25519 key the program supplies: RFC 9421 signatures over `@authority` and `Signature-Agent`, `tag="web-bot-auth"`,
+  `keyid` = JWK thumbprint, 60 s lifetime, a fresh nonce per request. `Signature-Agent` goes as a bare string by default
+  (what Cloudflare verifies; its page names the dictionary form as a failure) or as the IETF draft's dictionary.
+  `directoryResponse` serves the signed key directory for the signer's own host only. Checked against the Ed25519 test
+  vectors of draft-ietf-webbotauth-httpsig-protocol-01 (each published signature verifies over the base core builds)
+  and end to end against Cloudflare Research's reference verifier (both forms `valid`, its directory fetched from a
+  server running `directoryResponse`). Nothing changes for a program that does not call `setRequestSigner`.
+
 ## 0.4.33
 
 - **The log line is on disk when the fetch fails.** 0.4.32 queued the write of `refused.jsonl` and `failed.jsonl`;
