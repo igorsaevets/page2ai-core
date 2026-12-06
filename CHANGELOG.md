@@ -2,6 +2,29 @@
 
 All notable changes to `@page2ai/core`.
 
+## 0.4.35
+
+- **Bot walls are named, not returned as the page** (BL-74 item 2; P2A-096, P2A-097, P2A-122). `fetchProtected`
+  throws `BotWallError` (a `FetchProtectionError`, code `bot-wall`) when the answer is the site's bot protection:
+  AWS WAF (`x-amzn-waf-action: challenge`, HTTP 202, or `captcha`, HTTP 405; until now the 202 challenge counted as a
+  page with no text), Cloudflare (`cf-mitigated: challenge`, or its «Sorry, you have been blocked» page), DataDome
+  (`x-datadome` on an error answer), Amazon CloudFront's «Request blocked» page, Akamai's «Access Denied» page with its
+  «Reference #» line, and a «Client Challenge» page («A required part of this site couldn't load»). A redirect to
+  unblock.federalregister.gov (Federal Register, eCFR) is not followed. The message keeps `HTTP <status> <text>` first
+  and states the fact in one sentence, naming no tool. To read the body of an error answer core reads its first 32 KB;
+  a 2xx body is checked only up to 64 KB. Markers that ordinary pages also carry (Cloudflare's challenge-platform
+  script in a 200 page) never count alone.
+- **Sign-in walls** (BL-74 item 3; P2A-115). `fetchAndConvert` returns the page that came back with `signIn` set when
+  the request was redirected to a sign-in address, the answer is a password form with at most 2,000 characters of
+  text, or a sign-in title sits over a page with no text; an address that names a sign-in page itself is never a wall.
+- **The not-read log hears of both** (`failed.jsonl`, reasons `bot-wall` and `sign-in-wall`, the kind in the new
+  `wall` field; `x-datadome` joins the logged headers). `FetchProtectedResult` carries `redirects`.
+- Measured before and after on 19 live addresses (2026-12-06): courtlistener.com and eur-lex.europa.eu (AWS WAF),
+  justia, congress.gov, glassdoor, quora, egov.uscis.gov, travel.state.gov (Cloudflare), nytimes.com (DataDome),
+  regulations.gov (CloudFront), ecfr.gov and federalregister.gov (redirect), pypi.org (Client Challenge) are named;
+  mail.google.com and figma.com come back as sign-in walls; github.com/login, goodreads.com and a findlaw opinion come
+  back as pages with no note.
+
 ## 0.4.34
 
 - **Signed requests (Web Bot Auth), off by default.** `createWebBotAuthSigner` + `setRequestSigner` sign the page and

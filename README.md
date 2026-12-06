@@ -143,7 +143,21 @@ Since 0.4.32, `fetchProtected` (and `fetchAndConvert`) can write two logs, one J
   `network`, `dns`, `tls`, `timeout`, `redirects`, `content-type`, `too-large`, `blocked-address`, `host-queue`,
   `no-body`, `other`), the HTTP status and a few headers of the answer (`server`, `cf-mitigated`, `retry-after`...),
   the error code and its cause chain, every redirect (the full path), any robots.txt that could not be read, the
-  time taken, the User-Agent and the core version.
+  time taken, the User-Agent and the core version. Since 0.4.35 also `bot-wall` (the site answered with its bot
+  protection: AWS WAF, a Cloudflare challenge or block page, DataDome, CloudFront's or Akamai's block page, a «Client
+  Challenge» page, a redirect to its bot check; the kind is in `wall`) and `sign-in-wall` (`fetchAndConvert` got the
+  site's sign-in page or form instead of the page's content).
+
+## Bot walls and sign-in walls
+
+Since 0.4.35 an answer that is a site's bot protection is not returned as the page. `fetchProtected` throws a
+`BotWallError` (a `FetchProtectionError`) whose message keeps the status line first and states what the site did, for
+example `HTTP 202 Accepted: the site's AWS WAF answered with a bot check (x-amzn-waf-action: challenge) instead of the
+page; the page itself was not received`; `wall.kind` names the class. A redirect to a site's bot check (Federal
+Register and eCFR send automated requests to unblock.federalregister.gov) is not followed. A sign-in wall is not an
+error: the page that came back is returned, and `fetchAndConvert`'s result carries `signIn` (`via`: `redirect`,
+`password-form` or `title`, and a `note` of one factual sentence). An address that itself names a sign-in page
+(`/login`, `accounts.`...) is never reported as a wall.
 
 Nothing is written unless you ask: set `PAGE2AI_LOG_DIR=<folder>` in the environment of the process (for example in
 the `env` of an MCP server's config), or call `setFetchLogSink(jsonlFetchLogSink(folder))` (or any function that takes

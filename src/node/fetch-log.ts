@@ -5,6 +5,9 @@
 //   failed.jsonl   a page that could not be read for any other reason: the HTTP status and a few headers of the
 //                  answer, the network, DNS or TLS error with its cause chain, a timeout, a size or type limit,
 //                  and every redirect on the way (the full path from the URL asked for to the one that failed).
+//                  Since 0.4.35 also a page whose answer was the site's bot wall (reason `bot-wall`, the wall's kind
+//                  in `wall`), and a page that came back as the site's sign-in form (reason `sign-in-wall`): the
+//                  caller got that form, not the page asked for.
 //
 // One JSON object per line (JSON Lines), appended. Nothing is written unless a sink is set: by the caller
 // (setFetchLogSink), or at start-up from the environment: PAGE2AI_LOG_DIR=<folder> turns the two files on;
@@ -31,9 +34,12 @@ export interface FetchLogEntry {
   /**
    * refused: `robots.txt Disallow` or `robots.txt Crawl-delay`. failed: the step that failed: `http-status`,
    * `network`, `dns`, `tls`, `timeout`, `redirects`, `content-type`, `too-large`, `blocked-address`, `host-queue`,
-   * `no-body` or `other`.
+   * `no-body`, `bot-wall`, `sign-in-wall` or `other`.
    */
   reason: string;
+  /** bot-wall: its kind (`aws-waf-challenge`, `cloudflare-challenge`, `redirect`... bot-wall.ts); sign-in-wall: how it
+   * was recognised (`redirect`, `password-form`, `title`). */
+  wall?: string;
   /** What the caller was told, without the `fetch-protected: ` prefix. */
   message: string;
   /** The HTTP status of the last answer, when one came. */
@@ -126,6 +132,7 @@ export const hostOnlyEntry = (e: FetchLogEntry): FetchLogEntry => {
   };
   if (e.status !== undefined) out.status = e.status;
   if (e.code !== undefined) out.code = e.code;
+  if (e.wall !== undefined) out.wall = e.wall;
   if (e.final_url !== undefined) out.final_url = hostOf(e.final_url);
   if (e.redirects) out.redirects = e.redirects.map((r) => ({ from: hostOf(r.from), status: r.status, to: hostOf(r.to) }));
   if (e.headers) out.headers = e.headers;

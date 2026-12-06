@@ -105,15 +105,16 @@ describe('fetch logs, User-Agent, Accept-Language', () => {
     });
   });
 
+  // A 403 that names its bot wall (cf-mitigated...) is reason 'bot-wall' since 0.4.35: tests/node/bot-walls.test.ts.
   it('an HTTP error goes to the failed log with its status and the headers that tell a bot wall', async () => {
     stubFetch({
       'https://site.test/robots.txt': () => robots('', 404),
-      'https://site.test/a': () => page(403, { server: 'cloudflare', 'cf-mitigated': 'challenge', 'set-cookie': 'x=1' }),
+      'https://site.test/a': () => page(403, { server: 'cloudflare', 'retry-after': '30', 'set-cookie': 'x=1' }),
     });
     await expect(fetchProtected('https://site.test/a')).rejects.toThrow(/HTTP 403/);
     expect(entries[0]).toMatchObject({
       kind: 'failed', reason: 'http-status', status: 403,
-      headers: { server: 'cloudflare', 'cf-mitigated': 'challenge', 'content-type': 'text/html' },
+      headers: { server: 'cloudflare', 'retry-after': '30', 'content-type': 'text/html' },
     });
     expect(entries[0]!.headers).not.toHaveProperty('set-cookie');
   });

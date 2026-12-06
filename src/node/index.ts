@@ -8,8 +8,9 @@
 // What the conversion covers: the SCOPE note at the top of convert.ts.
 
 import { htmlToMarkdown } from './convert.js';
-import type { ConversionResult, HtmlToMarkdownOptions } from './convert.js';
-import { FetchProtectionError, fetchProtected } from './fetch-protected.js';
+import type { ConversionResult, HtmlToMarkdownOptions, SignInWall } from './convert.js';
+import { DEFAULT_UA, FetchProtectionError, fetchProtected, type FetchProtectedResult } from './fetch-protected.js';
+import { emitFetchLog, getFetchLogSink, logUrl } from './fetch-log.js';
 import type { FetchPolicyOptions } from './fetch-policy.js';
 import { assertSafeUrl } from './ssrf-guard.js';
 import { CORE_VERSION } from '../shared/constants.js';
@@ -156,10 +157,118 @@ const fencedText = (text: string, language: string): string => {
   return `${fence}${language}\n${body}${body ? '\n' : ''}${fence}`;
 };
 
+// Sign-in walls (BL-74 item 3, P2A-115): the site answered with its sign-in page or form instead of the page's content.
+// The page that came back is still returned (it is what the site sent, and a URL may name a sign-in page on purpose),
+// with `signIn` saying so in one factual sentence, and a line in the not-read log (fetch-log.ts, reason
+// `sign-in-wall`). A URL that itself names a sign-in page is never a wall. Measured 2026-12-06 with core 0.4.34:
+// mail.google.com/mail/ ended at accounts.google.com/v3/signin/identifier, figma.com/files/recent at figma.com/login,
+// github.com/login is a sign-in page by name; goodreads.com shows «Continue with Amazon / Sign up with email» buttons
+// over 13 KB of content and is no wall.
+const SIGNIN_HOST = /^(login|signin|auth|accounts?|sso|id|identity)\./i;
+const SIGNIN_PATH = /(^|\/)(log[-_]?in|sign[-_]?in|sign[-_]?on|sso|auth|oauth2?|authorize|session|servicelogin)(\/|\.|$)/i;
+const SIGNIN_TITLE = /\b(sign|log)[ -]?in\b/i;
+const PASSWORD_INPUT = /<input\b[^>]*\btype\s*=\s*["']?password\b/i;
+const NO_BODY_COMMENT = '<!-- AI: page has no extractable body content -->';
+/** A password form counts as a wall when the whole Markdown body is at most this long. */
+const SIGNIN_FORM_MAX_CHARS = 2000;
+
+/** The address names a sign-in page: a host such as `login.`, `accounts.`, or a path segment such as `/login`. */
+export const looksLikeSignInUrl = (url: string): boolean => {
+  try {
+    const u = new URL(url);
+    return SIGNIN_HOST.test(u.hostname) || SIGNIN_PATH.test(u.pathname);
+  } catch {
+    return false;
+  }
+};
+
+const pageKey = (url: string): string => {
+  try {
+    const u = new URL(url);
+    u.hash = '';
+    return u.href.replace(/\/$/, '');
+  } catch {
+    return url;
+  }
+};
+
+const shownAddress = (url: string): string => {
+  try {
+    const u = new URL(url);
+    return `${u.origin}${u.pathname}`;
+  } catch {
+    return url;
+  }
+};
+
+const markdownBody = (markdown: string): string => markdown.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '').trim();
+
+export const detectSignInWall = (asked: string, finalUrl: string, html: string, result: ConversionResult): SignInWall | undefined => {
+  if (looksLikeSignInUrl(asked)) return undefined;
+  if (pageKey(asked) !== pageKey(finalUrl) && looksLikeSignInUrl(finalUrl)) {
+    return {
+      via: 'redirect',
+      url: finalUrl,
+      note: `The site redirected the request to its sign-in page ${shownAddress(finalUrl)}; the Markdown is of that ` +
+        'sign-in page, not of the page asked for.',
+    };
+  }
+  const body = markdownBody(result.markdown);
+  if (PASSWORD_INPUT.test(html) && body.length <= SIGNIN_FORM_MAX_CHARS) {
+    return {
+      via: 'password-form',
+      url: finalUrl,
+      note: `The site answered with a sign-in form (a password field and ${body.length} characters of text in all), ` +
+        'not with the page\'s content.',
+    };
+  }
+  const title = result.title.trim();
+  if (title && SIGNIN_TITLE.test(title) && body.includes(NO_BODY_COMMENT)) {
+    return {
+      via: 'title',
+      url: finalUrl,
+      note: `The site answered with a page titled "${title.slice(0, 80)}" and no text, not with the page's content.`,
+    };
+  }
+  return undefined;
+};
+
+const logSignInWall = (
+  url: string,
+  resp: FetchProtectedResult,
+  wall: SignInWall,
+  opts: FetchAndConvertOptions,
+  startedAt: number,
+): void => {
+  if (!getFetchLogSink()) return;
+  let site = '';
+  try { site = new URL(url).hostname; } catch { /* not a URL: site stays empty */ }
+  const asked = logUrl(url);
+  const last = logUrl(resp.finalUrl);
+  emitFetchLog({
+    time: new Date().toISOString(),
+    kind: 'failed',
+    url: asked,
+    site,
+    reason: 'sign-in-wall',
+    wall: wall.via,
+    message: wall.note,
+    status: resp.statusCode,
+    ...(last !== asked ? { final_url: last } : {}),
+    ...(resp.redirects.length > 0
+      ? { redirects: resp.redirects.map((r) => ({ from: logUrl(r.from), status: r.status, to: logUrl(r.to) })) }
+      : {}),
+    elapsed_ms: Date.now() - startedAt,
+    user_agent: opts.userAgent ?? DEFAULT_UA,
+    core: CORE_VERSION,
+  });
+};
+
 export const fetchAndConvert = async (
   url: string,
   opts: FetchAndConvertOptions = {},
 ): Promise<ConversionResult> => {
+  const startedAt = Date.now();
   assertSafeUrl(url);
   // Only the URL the caller named is fetched: no `<url>.md` twin, no llms.txt, and the Accept
   // header is a browser's (BL-49, Igor 2026-10-17: such copies are often stale).
@@ -224,12 +333,28 @@ export const fetchAndConvert = async (
     }
   }
 
-  return htmlToMarkdown(resp.text, { ...opts, baseUrl: opts.baseUrl ?? resp.finalUrl });
+  const result = htmlToMarkdown(resp.text, { ...opts, baseUrl: opts.baseUrl ?? resp.finalUrl });
+  const signIn = detectSignInWall(url, resp.finalUrl, resp.text, result);
+  if (signIn) {
+    result.signIn = signIn;
+    try { logSignInWall(url, resp, signIn, opts, startedAt); } catch { /* a log never changes the outcome */ }
+  }
+  return result;
 };
 
 // htmlToMarkdown and its types come from convert.ts, the network-free module behind '@page2ai/core/html'.
 export { htmlToMarkdown } from './convert.js';
-export type { ConversionResult, HtmlToMarkdownOptions } from './convert.js';
+export type { ConversionResult, HtmlToMarkdownOptions, SignInWall } from './convert.js';
+export { BotWallError } from './fetch-protected.js';
+export {
+  describeBotWall,
+  wallFromErrorBody,
+  wallFromHeaders,
+  wallFromOkBody,
+  wallFromRedirect,
+  type BotWall,
+  type BotWallKind,
+} from './bot-wall.js';
 // Re-export public types + errors for consumers (MCP server catches these).
 export type { ProfileName } from '../shared/types.js';
 export { LinkedomAdapter } from './linkedom-adapter.js';

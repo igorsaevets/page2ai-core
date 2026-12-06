@@ -85,6 +85,16 @@ import {
 } from './robots-txt.js';
 import { CRAWL_DELAY_MAX_WAIT_MS, HOST_MIN_INTERVAL_MS, bookHost, hostWaitMs, sleep } from './host-throttle.js';
 import { emitFetchLog, getFetchLogSink, logUrl, type FetchLogEntry, type FetchLogRedirect } from './fetch-log.js';
+import {
+  WALL_BODY_PREFIX_BYTES,
+  WALL_PAGE_MAX_BYTES,
+  describeBotWall,
+  wallFromErrorBody,
+  wallFromHeaders,
+  wallFromOkBody,
+  wallFromRedirect,
+  type BotWall,
+} from './bot-wall.js';
 
 export interface FetchProtectedOptions extends FetchPolicyOptions {
   timeoutMs?: number;
@@ -103,6 +113,8 @@ export interface FetchProtectedResult {
   contentType: string;
   bytesRead: number;
   statusCode: number;
+  /** Every redirect followed on the way to `finalUrl`, in order (0.4.35). */
+  redirects: FetchLogRedirect[];
 }
 
 // The product token stays `page2ai-core` (rules sites wrote for it keep matching); the link names the page that
@@ -164,7 +176,7 @@ export const isTlsNegotiationFailure = (err: unknown): boolean => {
 };
 
 /** Where some FetchProtectionErrors come from, for a caller that must tell them apart (loadRobotsTxt does). */
-export type FetchProtectionCode = 'redirect' | 'ssrf' | 'dns' | 'no-body';
+export type FetchProtectionCode = 'redirect' | 'ssrf' | 'dns' | 'no-body' | 'bot-wall';
 
 export class FetchProtectionError extends Error {
   /** The message without its `fetch-protected:` prefix and url suffix. */
@@ -245,6 +257,17 @@ export class RobotsTxtError extends FetchProtectionError {
   constructor(public readonly refusal: RobotsRefusal, url: string) {
     super(describeRobotsRefusal(refusal), url);
     this.name = 'RobotsTxtError';
+  }
+}
+
+/**
+ * The site answered with its bot protection instead of the page (bot-wall.ts): a challenge, a CAPTCHA, a block page,
+ * or a redirect to its bot check. `status` is the status of that answer (the redirect's own for kind 'redirect').
+ */
+export class BotWallError extends FetchProtectionError {
+  constructor(public readonly wall: BotWall, public readonly status: number, statusText: string, url: string) {
+    super(describeBotWall(wall, status, statusText), url, 'bot-wall');
+    this.name = 'BotWallError';
   }
 }
 
@@ -336,7 +359,9 @@ interface FetchTrack {
 }
 
 // Answer headers a log keeps: the ones that tell a bot wall, a rate limit or a sign-in from an error.
-const LOGGED_HEADERS = ['server', 'content-type', 'retry-after', 'cf-mitigated', 'x-amzn-waf-action', 'www-authenticate'];
+const LOGGED_HEADERS = [
+  'server', 'content-type', 'retry-after', 'cf-mitigated', 'x-amzn-waf-action', 'x-datadome', 'www-authenticate',
+];
 const loggedHeaders = (h: Headers): Record<string, string> => {
   const out: Record<string, string> = {};
   for (const name of LOGGED_HEADERS) {
@@ -500,6 +525,26 @@ const checkRobotsTxt = async (
 };
 
 // The fetch itself, returning bytes.
+// The first `max` bytes of an answer's body as text, then the rest is dropped. Best effort: an error while reading
+// returns what came, so a refusal is never turned into another failure by this read.
+const readPrefix = async (resp: Response, max: number): Promise<string> => {
+  const reader = resp.body?.getReader();
+  if (!reader) return '';
+  const chunks: Uint8Array[] = [];
+  let n = 0;
+  try {
+    while (n < max) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      chunks.push(value.subarray(0, Math.min(value.byteLength, max - n)));
+      n += value.byteLength;
+    }
+  } catch { /* what came is enough */ }
+  try { await reader.cancel(); } catch { /* best effort */ }
+  return Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength))).toString('utf-8');
+};
+
 const fetchProtectedRaw = async (
   rawUrl: string,
   opts: FetchProtectedOptions,
@@ -708,6 +753,15 @@ const fetchProtectedRaw = async (
           throw new FetchProtectionError(`unparseable redirect Location "${location}"`, rawUrl, 'redirect');
         }
         track?.redirects.push({ from: currentUrl, status: resp.status, to: nextUrl });
+        // A redirect to the site's bot check is not followed: that page is never the one asked for (P2A-097).
+        const redirectWall = mode === 'page' ? wallFromRedirect(nextUrl) : null;
+        if (redirectWall) {
+          if (track) {
+            track.lastUrl = nextUrl;
+            track.answer = { status: resp.status, headers: loggedHeaders(resp.headers) };
+          }
+          throw new BotWallError(redirectWall, resp.status, resp.statusText, rawUrl);
+        }
         currentUrl = nextUrl;
         continue;
       }
@@ -721,6 +775,16 @@ const fetchProtectedRaw = async (
     if (mode === 'robots' && !resp.ok) {
       try { await resp.body?.cancel(); } catch { /* best effort */ }
       return { body: Buffer.alloc(0), finalUrl, contentType, bytesRead: 0, statusCode: resp.status };
+    }
+    // A bot wall (bot-wall.ts): named by its headers at any status, or by the first bytes of an error answer's body.
+    if (mode === 'page') {
+      const header = (name: string): string | null => resp.headers.get(name);
+      let wall = wallFromHeaders(resp.status, header);
+      if (!wall && !resp.ok) wall = wallFromErrorBody(resp.status, header, await readPrefix(resp, WALL_BODY_PREFIX_BYTES));
+      if (wall) {
+        try { await resp.body?.cancel(); } catch { /* best effort */ }
+        throw new BotWallError(wall, resp.status, resp.statusText, rawUrl);
+      }
     }
     if (!resp.ok) {
       throw new FetchProtectionError(
@@ -765,6 +829,11 @@ const fetchProtectedRaw = async (
     }
 
     const body = Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength)));
+    // A 2xx wall page is small; a larger body is never checked (bot-wall.ts).
+    if (mode === 'page' && bytesRead <= WALL_PAGE_MAX_BYTES) {
+      const okWall = wallFromOkBody(body.toString('utf-8'));
+      if (okWall) throw new BotWallError(okWall, resp.status, resp.statusText, rawUrl);
+    }
     const cacheControl = mode === 'robots' ? resp.headers.get('cache-control') ?? undefined : undefined;
     return { body, finalUrl, contentType, bytesRead, statusCode: resp.status, cacheControl };
   } catch (e) {
@@ -800,6 +869,7 @@ const causeChain = (e: unknown): { causes: string[]; code?: string } => {
 const failureReason = (e: unknown): string => {
   if (isAbortError(e)) return 'timeout';
   if (e instanceof TlsCertificateError || isTlsNegotiationFailure(e)) return 'tls';
+  if (e instanceof BotWallError) return 'bot-wall';
   if (e instanceof FetchProtectionError) {
     if (e.code === 'redirect') return 'redirects';
     if (e.code === 'dns') return 'dns';
@@ -870,10 +940,11 @@ const logFetchOutcome = (
     causes,
     ...(e instanceof TlsCertificateError ? { code: e.failure.kind } : code === undefined ? {} : { code }),
   };
-  if (track.answer && ['http-status', 'content-type', 'too-large', 'no-body'].includes(reason)) {
+  if (track.answer && ['http-status', 'content-type', 'too-large', 'no-body', 'bot-wall'].includes(reason)) {
     entry.status = track.answer.status;
     if (Object.keys(track.answer.headers).length > 0) entry.headers = track.answer.headers;
   }
+  if (e instanceof BotWallError) entry.wall = e.wall.kind;
   if (track.robotsUnread.length > 0) entry.robots_unread = track.robotsUnread;
   emitFetchLog(entry);
 };
@@ -897,5 +968,6 @@ export const fetchProtected = async (
     contentType: r.contentType,
     bytesRead: r.bytesRead,
     statusCode: r.statusCode,
+    redirects: track.redirects,
   };
 };
