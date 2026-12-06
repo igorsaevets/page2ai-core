@@ -45,6 +45,21 @@ export interface ConversionResult {
   // 'text-response': any other text/plain response (source code, JSON, a log, a script), returned
   // in a fenced code block, every line kept (0.4.26, P2A-090).
   source: 'html-parse' | 'markdown-response' | 'text-response';
+  /** fetchAndConvert only (0.4.35): the site answered with its sign-in page or form, not the page's content. */
+  signIn?: SignInWall;
+}
+
+/** A sign-in wall (BL-74 item 3, P2A-115), recognised by fetchAndConvert on a page it fetched. */
+export interface SignInWall {
+  /**
+   * `redirect`: the request was redirected to a sign-in address; `password-form`: the answer is a password form with
+   * little else; `title`: a sign-in title over a page with no text.
+   */
+  via: 'redirect' | 'password-form' | 'title';
+  /** The address the sign-in page came from. */
+  url: string;
+  /** One factual sentence that a caller can pass on as is. */
+  note: string;
 }
 
 // linkedom builds the document of a FRAGMENT around its first element: `<style>..</style><div>..`
