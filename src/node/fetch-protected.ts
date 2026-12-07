@@ -95,6 +95,7 @@ import {
   wallFromRedirect,
   type BotWall,
 } from './bot-wall.js';
+import { aiAudienceLabels } from './ai-document.js';
 
 export interface FetchProtectedOptions extends FetchPolicyOptions {
   timeoutMs?: number;
@@ -115,6 +116,11 @@ export interface FetchProtectedResult {
   statusCode: number;
   /** Every redirect followed on the way to `finalUrl`, in order (0.4.35). */
   redirects: FetchLogRedirect[];
+  /**
+   * The headers by which the server labels its answer as written for AI clients, as `Name: value` strings
+   * (ai-document.ts; `X-Human-Access: not-intended`...); empty when there is none (0.4.37, P2A-091).
+   */
+  audienceLabels?: string[];
 }
 
 // The product token stays `page2ai-core` (rules sites wrote for it keep matching); the link names the page that
@@ -176,7 +182,9 @@ export const isTlsNegotiationFailure = (err: unknown): boolean => {
 };
 
 /** Where some FetchProtectionErrors come from, for a caller that must tell them apart (loadRobotsTxt does). */
-export type FetchProtectionCode = 'redirect' | 'ssrf' | 'dns' | 'no-body' | 'bot-wall';
+// fetchAndConvert adds two (0.4.37): `markdown-copy`, Markdown sent for a page address, and `ai-document`, a text answer
+// the server labels as written for AI clients (P2A-091).
+export type FetchProtectionCode = 'redirect' | 'ssrf' | 'dns' | 'no-body' | 'bot-wall' | 'markdown-copy' | 'ai-document';
 
 export class FetchProtectionError extends Error {
   /** The message without its `fetch-protected:` prefix and url suffix. */
@@ -379,6 +387,8 @@ interface RawFetchResult {
   statusCode: number;
   /** The Cache-Control header of a robots.txt answer (loadRobotsTxt reads its max-age). */
   cacheControl?: string;
+  /** A page answer's AI-audience labels (ai-document.ts), possibly empty. */
+  audienceLabels?: string[];
 }
 
 const errorText = (e: unknown): string => {
@@ -835,7 +845,8 @@ const fetchProtectedRaw = async (
       if (okWall) throw new BotWallError(okWall, resp.status, resp.statusText, rawUrl);
     }
     const cacheControl = mode === 'robots' ? resp.headers.get('cache-control') ?? undefined : undefined;
-    return { body, finalUrl, contentType, bytesRead, statusCode: resp.status, cacheControl };
+    const audienceLabels = mode === 'page' ? aiAudienceLabels((name) => resp.headers.get(name)) : undefined;
+    return { body, finalUrl, contentType, bytesRead, statusCode: resp.status, cacheControl, audienceLabels };
   } catch (e) {
     // Keep the SSRF reason visible to callers when a redirect hop was blocked.
     if (e instanceof SsrfBlockedError) {
@@ -969,5 +980,6 @@ export const fetchProtected = async (
     bytesRead: r.bytesRead,
     statusCode: r.statusCode,
     redirects: track.redirects,
+    audienceLabels: r.audienceLabels ?? [],
   };
 };

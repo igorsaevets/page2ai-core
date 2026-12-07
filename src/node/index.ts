@@ -233,10 +233,13 @@ export const detectSignInWall = (asked: string, finalUrl: string, html: string, 
   return undefined;
 };
 
-const logSignInWall = (
+// A page that was fetched but is not the page asked for, in failed.jsonl: the site's sign-in form (`sign-in-wall`,
+// the caller still gets it with `signIn` set), Markdown sent for a page address (`markdown-copy`) or a text the server
+// labels as written for AI clients (`ai-document`, its labels in `headers`) (0.4.37, P2A-091).
+const logPageNotRead = (
   url: string,
   resp: FetchProtectedResult,
-  wall: SignInWall,
+  fields: { reason: string; message: string; wall?: string; headers?: Record<string, string> },
   opts: FetchAndConvertOptions,
   startedAt: number,
 ): void => {
@@ -250,10 +253,11 @@ const logSignInWall = (
     kind: 'failed',
     url: asked,
     site,
-    reason: 'sign-in-wall',
-    wall: wall.via,
-    message: wall.note,
+    reason: fields.reason,
+    ...(fields.wall ? { wall: fields.wall } : {}),
+    message: fields.message,
     status: resp.statusCode,
+    ...(fields.headers ? { headers: fields.headers } : {}),
     ...(last !== asked ? { final_url: last } : {}),
     ...(resp.redirects.length > 0
       ? { redirects: resp.redirects.map((r) => ({ from: logUrl(r.from), status: r.status, to: logUrl(r.to) })) }
@@ -306,18 +310,39 @@ export const fetchAndConvert = async (
     // is what BL-49 removed, so it is refused, not returned as the page (T136 panel: spark13cont,
     // grokbuild and goog38flash each named this path).
     if (MARKDOWN_CONTENT_TYPE.test(resp.contentType)) {
-      throw new FetchProtectionError(
+      const err = new FetchProtectionError(
         `the server answered with Markdown (${resp.contentType.split(';')[0]!.trim()}) for a page address ` +
           'although the request asked for HTML as a browser does; page2ai returns only the page, never a ' +
           'Markdown copy of it. If the address is a Markdown file, pass its .md URL',
         resp.finalUrl,
+        'markdown-copy',
       );
+      try {
+        logPageNotRead(url, resp, { reason: 'markdown-copy', message: err.reason }, opts, startedAt);
+      } catch { /* a log never changes the outcome */ }
+      throw err;
     }
     // Any other text/plain body is a text file (P2A-090): its text, every line kept, in a fence. Until
     // 0.4.25 it went to the HTML parser, which joined its lines and read markup inside it as tags.
     if (PLAIN_TEXT_CONTENT_TYPE.test(resp.contentType)) {
       if (BINARY_DATA_BYTE.test(resp.text.slice(0, RESOURCE_HEADER_LENGTH)) || resp.text.includes('\u0000')) {
         throw new FetchProtectionError('the file is not text (its first bytes hold binary data)', resp.finalUrl);
+      }
+      // A text the server itself labels as written for AI clients is not the page, whatever it holds (P2A-091,
+      // ai-document.ts): docs.jina.ai sends such a «meta-prompt» to every client that is not a browser.
+      const labels = resp.audienceLabels ?? [];
+      if (labels.length > 0) {
+        const err = new FetchProtectionError(
+          `the server answered with a text it labels as written for AI clients (${labels.join(', ')}), ` +
+            'not with the page a person sees; page2ai returns only the page, never a copy written for AI clients',
+          resp.finalUrl,
+          'ai-document',
+        );
+        try {
+          const headers = Object.fromEntries(labels.map((l) => [l.slice(0, l.indexOf(':')).toLowerCase(), l.slice(l.indexOf(':') + 2)]));
+          logPageNotRead(url, resp, { reason: 'ai-document', message: err.reason, headers }, opts, startedAt);
+        } catch { /* a log never changes the outcome */ }
+        throw err;
       }
       const name = fileNameOf(resp.finalUrl);
       const fenced = fencedText(resp.text, fenceLanguage(name, resp.text));
@@ -337,7 +362,9 @@ export const fetchAndConvert = async (
   const signIn = detectSignInWall(url, resp.finalUrl, resp.text, result);
   if (signIn) {
     result.signIn = signIn;
-    try { logSignInWall(url, resp, signIn, opts, startedAt); } catch { /* a log never changes the outcome */ }
+    try {
+      logPageNotRead(url, resp, { reason: 'sign-in-wall', wall: signIn.via, message: signIn.note }, opts, startedAt);
+    } catch { /* a log never changes the outcome */ }
   }
   return result;
 };

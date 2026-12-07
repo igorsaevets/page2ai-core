@@ -2,6 +2,27 @@
 
 All notable changes to `@page2ai/core`.
 
+## 0.4.37
+
+- **A text the server labels as written for AI clients is not returned as the page** (P2A-091). docs.jina.ai answers
+  every client that is not a browser (core's User-Agent, curl) with a text/plain «meta-prompt» that addresses the AI
+  reading it («You are an AI engineer designed to help users use Jina AI ...», «You must use the Jina APIs»), and a
+  browser with its HTML API reference. Since 0.4.26 core returned that text in a fence as if it were the page, so an
+  agent got instructions written for an AI where a person sees a reference page. The answer says what it is:
+  `X-Human-Access: not-intended`, `X-Content-Audience: llm`, `X-Content-Type: llm-instruction` (no `Vary:
+  User-Agent`; measured 2026-12-07). Now a `text/plain` answer to a page address that carries any of these three
+  labels is refused with a `FetchProtectionError` (code `ai-document`) that names them, like Markdown sent for a page
+  address since 0.2.0 (BL-49). Core does not send a browser's User-Agent to see what a browser would get. Unchanged:
+  a text with no such label (install scripts such as get.docker.com and bun.sh/install, which browsers get as text
+  too), a text whose audience names people as well (`humans, llm`), HTML that carries the labels (the browser page of
+  docs.jina.ai does), and a file the URL names (`.txt`, `.md`), which is returned whatever its labels.
+- `FetchProtectedResult.audienceLabels`: the labels of a page answer as `Name: value` strings, empty when there is
+  none. `FetchProtectionCode` gains `ai-document` and `markdown-copy` (the Markdown refusal had no code).
+- failed.jsonl gets a line for both refusals (reasons `ai-document`, with the labels in `headers`, and
+  `markdown-copy`); before, a refused Markdown copy left no line.
+- Tests: the docs.jina.ai shape, each label alone, and the five shapes that must stay as they were; the refusal tests
+  and the log test fail on the 0.4.36 source.
+
 ## 0.4.36
 
 - **The SSRF guard decides IPv6 on the parsed address** (P2A-127, from a code audit). Until 0.4.35 it compared text
