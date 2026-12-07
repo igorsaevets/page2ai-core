@@ -10,7 +10,7 @@
 Works in Node.js (via linkedom) and in browsers.
 
 - **Node.js**: `htmlToMarkdown(html, opts)` or `fetchAndConvert(url, opts)` — zero external API calls, uses linkedom for parsing
-- **Browser tab or Web Worker**: `import { htmlToMarkdown } from '@page2ai/core/html'` — the same converter with no network code and no Node.js built-in, so a bundler ships it as is and the HTML never leaves the page (the [online converter](https://igorsaevets.github.io/page2ai-docs/convert/) runs it this way)
+- **Browser tab or Web Worker**: `import { htmlToMarkdown } from '@page2ai/core/html'` — the same converter with no network code and no Node.js built-in, so a bundler ships it as is and the HTML never leaves the page (the [online converter](https://page2ai.net/convert/?utm_source=page2ai-core&utm_medium=readme) runs it this way)
 - **Browser, live page**: exports `BrowserAdapter` and the `PageAdapter` interface; the full extract pipeline lives in the extension repo (a migration is planned)
 - **Zero data collection**: no telemetry, no analytics, no third-party calls
 - **MIT** licensed
@@ -97,7 +97,7 @@ The fetch refuses anything that is not public, on the URL and on every redirect 
 `fetchProtected` and `fetchAndConvert`, the server path of Page2AI, follow
 [RFC 9309](https://www.rfc-editor.org/rfc/rfc9309.html) since 0.4.31. The browser extension reads what its user
 opens and does not read robots.txt. For site owners, what the fetcher sends and how to write rules for it:
-[page2ai.net/fetcher](https://page2ai.net/fetcher/).
+[page2ai.net/fetcher](https://page2ai.net/fetcher/?utm_source=page2ai-core&utm_medium=readme).
 
 - **Names.** A group for `Page2AI` or `page2ai-core` applies (any case; the value's leading letters, digits, `_` and
   `-`, so `Page2AI/1.0` counts); without one, the `*` group. RFC 9309 allows no digit in a product token: a parser
