@@ -7,7 +7,9 @@
 //                  and every redirect on the way (the full path from the URL asked for to the one that failed).
 //                  Since 0.4.35 also a page whose answer was the site's bot wall (reason `bot-wall`, the wall's kind
 //                  in `wall`), and a page that came back as the site's sign-in form (reason `sign-in-wall`): the
-//                  caller got that form, not the page asked for.
+//                  caller got that form, not the page asked for. Since 0.4.37 also Markdown sent for a page address
+//                  (reason `markdown-copy`; refused since BL-49, logged from 0.4.37) and a text the server labels as
+//                  written for AI clients (reason `ai-document`, refused from 0.4.37, the labels in `headers`; P2A-091).
 //
 // One JSON object per line (JSON Lines), appended. Nothing is written unless a sink is set: by the caller
 // (setFetchLogSink), or at start-up from the environment: PAGE2AI_LOG_DIR=<folder> turns the two files on;
@@ -34,7 +36,7 @@ export interface FetchLogEntry {
   /**
    * refused: `robots.txt Disallow` or `robots.txt Crawl-delay`. failed: the step that failed: `http-status`,
    * `network`, `dns`, `tls`, `timeout`, `redirects`, `content-type`, `too-large`, `blocked-address`, `host-queue`,
-   * `no-body`, `bot-wall`, `sign-in-wall` or `other`.
+   * `no-body`, `bot-wall`, `sign-in-wall`, `markdown-copy`, `ai-document` or `other`.
    */
   reason: string;
   /** bot-wall: its kind (`aws-waf-challenge`, `cloudflare-challenge`, `redirect`... bot-wall.ts); sign-in-wall: how it
