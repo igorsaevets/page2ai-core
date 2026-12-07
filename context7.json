@@ -1,0 +1,22 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "Page2AI Core",
+  "description": "@page2ai/core is the Node.js library behind Page2AI. htmlToMarkdown converts page HTML and fetchAndConvert fetches a public page and converts it, both to clean Markdown for LLMs: the main content without navigation, code blocks with their language, tables, links and optional YAML frontmatter. The fetch path refuses private addresses, follows robots.txt and names bot walls and sign-in walls.",
+  "excludeFiles": [
+    "CHANGELOG.md",
+    "CODE_OF_CONDUCT.md",
+    "LICENSE.md",
+    "AGENTS.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+    "SUPPORT.md",
+    "PULL_REQUEST_TEMPLATE.md"
+  ],
+  "rules": [
+    "Install with `npm install @page2ai/core` (Node.js 20.18.1 or later). The package is ESM: `import { htmlToMarkdown, fetchAndConvert } from '@page2ai/core'`.",
+    "`htmlToMarkdown(html, { baseUrl })` is synchronous; pass the page's URL as `baseUrl` so relative links resolve. It returns `{ markdown, title, baseUrl, charCount, extractedAt }`.",
+    "`fetchAndConvert(url, { timeoutMs })` is async and refuses private, loopback and link-local addresses; for an intranet page, fetch the HTML yourself and pass it to `htmlToMarkdown`.",
+    "In a browser tab or a Web Worker, import `htmlToMarkdown` from `@page2ai/core/html`: that entry has no fetch and no Node.js modules.",
+    "`fetchAndConvert` reads robots.txt for the product tokens Page2AI and page2ai-core before it requests a page, whatever user agent is sent."
+  ]
+}
