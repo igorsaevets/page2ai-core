@@ -22,6 +22,7 @@ import { LinkedomAdapter } from './linkedom-adapter.js';
 import { documentTitle, renderBasicMarkdown } from './basic-renderer.js';
 import { opensWithHeadOrBody } from './linear-text.js';
 import { boundTreeDepth, capNesting, MAX_PARSE_DEPTH } from './depth-cap.js';
+import { yamlString } from './yaml-scalar.js';
 import { CORE_VERSION } from '../shared/constants.js';
 import type { ProfileName } from '../shared/types.js';
 
@@ -574,12 +575,12 @@ export const htmlToMarkdown = (
     const errMsg = e instanceof Error ? e.message : String(e);
     const fallback = [
       '---',
-      `title: "Page2AI extraction failed"`,
-      `source: "${injectedBase}"`,
-      `captured_at: "${new Date().toISOString()}"`,
-      `extractor: "page2ai-core"`,
-      `extractor_version: "${CORE_VERSION}"`,
-      `error: "${errMsg.replace(/"/g, '\\"')}"`,
+      `title: ${yamlString('Page2AI extraction failed')}`,
+      `source: ${yamlString(injectedBase)}`,
+      `captured_at: ${yamlString(new Date().toISOString())}`,
+      `extractor: ${yamlString('page2ai-core')}`,
+      `extractor_version: ${yamlString(CORE_VERSION)}`,
+      `error: ${yamlString(errMsg)}`,
       '---',
       '',
       '# Page2AI extraction failed',

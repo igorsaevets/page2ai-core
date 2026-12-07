@@ -12,14 +12,19 @@ vi.mock('node:dns/promises', () => ({
         { address: '127.0.0.1', family: 4 },
       ];
     }
+    // getaddrinfo prints an IPv4-compatible AAAA answer with a dotted tail (P2A-127).
+    if (host === 'v4compat.example') return [{ address: '::169.254.169.254', family: 6 }];
+    if (host === 'v6public.example') return [{ address: '2606:4700:4700::1111', family: 6 }];
     throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' });
   }),
 }));
 
+import { BlockList, SocketAddress } from 'node:net';
 import {
   assertSafeUrl,
   assertSafeUrlResolved,
   findIpBlockReason,
+  parseIpv6,
 } from '../../src/node/ssrf-guard.js';
 import { fetchProtected } from '../../src/node/fetch-protected.js';
 
@@ -139,6 +144,128 @@ describe('assertSafeUrlResolved — DNS layer', () => {
 
   it('passes a name resolving only to public addresses', async () => {
     await expect(assertSafeUrlResolved('http://public.example/')).resolves.toBeTruthy();
+  });
+});
+
+// P2A-127 (Codex audit C-AUD-09, measured T360 on npm core 0.4.35): the IPv6 check compared text prefixes, and the
+// IPv4-compatible form ::/96 matched none of them: [::7f00:1] (127.0.0.1) and [::a9fe:a9fe] (169.254.169.254) passed.
+describe('P2A-127: IPv6 is decided on the parsed 128-bit address', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('refuses IPv4-compatible literals in every spelling the URL parser accepts', () => {
+    for (const url of [
+      'http://[::7f00:1]:3000/', 'http://[::127.0.0.1]:3000/', 'http://[::a9fe:a9fe]/latest/meta-data/',
+      'http://[::10.0.0.1]/', 'http://[::0.0.0.2]/', 'http://[::8.8.8.8]/', 'http://[0:0:0:0:0:0:7f00:1]/',
+      'http://[::7F00:0001]/', 'https://[0000:0000:0000:0000:0000:0000:a9fe:a9fe]/',
+    ]) {
+      expect(() => assertSafeUrl(url), url).toThrow(/IPv6 in blocked range \(IPv4-compatible ::\/96\)/);
+    }
+  });
+
+  it('refuses the text forms getaddrinfo prints for a DNS answer', () => {
+    const cases: [string, RegExp][] = [
+      ['::127.0.0.1', /IPv4-compatible/], ['::169.254.169.254', /IPv4-compatible/],
+      ['::ffff:127.0.0.1', /IPv4-mapped/], ['::ffff:8.8.8.8', /IPv4-mapped/],
+      ['::ffff:0:127.0.0.1', /IPv4-translated/], ['64:ff9b::10.0.0.1', /NAT64/], ['64:ff9b:1::a00:1', /NAT64/],
+      ['FE80::1%eth0', /link-local/], ['fe80::1%25', /link-local/],
+      ['0000:0000:0000:0000:0000:0000:0000:0001', /loopback/], ['0::0', /unspecified/],
+    ];
+    for (const [addr, re] of cases) expect(findIpBlockReason(addr), addr).toMatch(re);
+  });
+
+  it('refuses every special-purpose and non-unicast block, and text that is not one address', () => {
+    for (const bad of [
+      '::2', '100::1', '100:0:0:1::1', '200::1', '1000::1', '4000::1', '5f00::1', 'e000::1',
+      'fec0::1', 'feff::1', 'ff02::1', 'ff0e::fb', '2001:1::1', '2001:2::1', '2001:3::1', '2001:4:112::1',
+      '2001:10::1', '2001:20::1', '2001:30::1', '2001:1ff:ffff::1', '3fff::1', '3fff:fff::1',
+      ':::1', '1::2::3', '12345::1', '::g', '1:2:3:4:5:6:7:8:9', '1:2:3:4:5:6:7', '1:2:3:4:5:6:7:8::',
+      '::1.2.3', '::256.0.0.1', '[::1]', ':',
+    ]) {
+      expect(findIpBlockReason(bad), bad).not.toBeNull();
+    }
+  });
+
+  it('allows global unicast addresses next to the blocks', () => {
+    for (const good of [
+      '2001:200::1', '2001:4860:4860::8888', '2001:0DB9::1', '2003::1', '2606:4700:4700::1111', '2620:4f:8000::1',
+      '2a00:1450:4001:82b::200e', '2c0f:fb50:4002::1', '3fff:1000::1', '2001:200:2:3:4:5:6::',
+    ]) {
+      expect(findIpBlockReason(good), good).toBeNull();
+    }
+  });
+
+  it('refuses a name whose AAAA answer is IPv4-compatible, and passes a public AAAA answer', async () => {
+    await expect(assertSafeUrlResolved('http://v4compat.example/'))
+      .rejects.toThrow(/resolves to blocked address ::169\.254\.169\.254 \(IPv6 in blocked range \(IPv4-compatible/);
+    await expect(assertSafeUrlResolved('http://v6public.example/')).resolves.toBeTruthy();
+  });
+
+  it('rejects a redirect to an IPv4-compatible literal before following it', async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(null, { status: 302, headers: { location: 'http://[::a9fe:a9fe]/latest/meta-data/' } }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(fetchProtected('http://public.example/start')).rejects.toThrow(/IPv4-compatible/);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('agrees with Node\'s own address parser (net.BlockList) in five spellings of each address', () => {
+    // A second, independent decision: Node parses each spelling itself and matches it against the same CIDR list.
+    const blocks: [string, number][] = [
+      ['::', 128], ['::1', 128], ['::ffff:0:0', 96], ['::ffff:0:0:0', 96], ['::', 96], ['64:ff9b::', 32],
+      ['100::', 64], ['2001::', 23], ['2001:db8::', 32], ['2002::', 16], ['3fff::', 20], ['5f00::', 16],
+      ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8],
+    ];
+    const blocked = new BlockList();
+    for (const [net, bits] of blocks) blocked.addSubnet(net, bits, 'ipv6');
+    const globalUnicast = new BlockList();
+    globalUnicast.addSubnet('2000::', 3, 'ipv6');
+
+    let seed = 0x5eed;
+    const next16 = (): bigint => {
+      seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+      return BigInt(seed >>> 16);
+    };
+    const random128 = (): bigint => {
+      let v = 0n;
+      for (let i = 0; i < 8; i++) v = (v << 16n) | next16();
+      return v;
+    };
+    const MAX = (1n << 128n) - 1n;
+    const values: bigint[] = [];
+    for (const [net, bits] of [...blocks, ['2000::', 3] as [string, number]]) {
+      const base = parseIpv6(net) as bigint;
+      const size = 1n << BigInt(128 - bits);
+      values.push(base, base + size - 1n);
+      if (base > 0n) values.push(base - 1n);
+      if (base + size <= MAX) values.push(base + size);
+      for (let i = 0; i < 6; i++) values.push(base + (random128() % size));
+    }
+    for (let i = 0; i < 150; i++) values.push((1n << 125n) | (random128() >> 3n)); // inside 2000::/3
+    for (let i = 0; i < 150; i++) values.push(random128());
+
+    const groups = (v: bigint): string[] =>
+      Array.from({ length: 8 }, (_, i) => ((v >> BigInt(112 - 16 * i)) & 0xffffn).toString(16));
+    let checked = 0;
+    for (const v of values) {
+      const full = groups(v).join(':');
+      const expected = blocked.check(full, 'ipv6') || !globalUnicast.check(full, 'ipv6');
+      const last32 = Number(v & 0xffffffffn);
+      const spellings = [
+        full,
+        groups(v).map((g) => g.padStart(4, '0').toUpperCase()).join(':'),
+        new URL(`http://[${full}]/`).hostname.slice(1, -1),
+        new SocketAddress({ address: full, family: 'ipv6' }).address,
+        `${groups(v).slice(0, 6).join(':')}:${[24, 16, 8, 0].map((s) => (last32 >>> s) & 255).join('.')}`,
+      ];
+      for (const s of spellings) {
+        expect(findIpBlockReason(s) !== null, `${s} (${full})`).toBe(expected);
+        checked++;
+      }
+    }
+    expect(checked).toBeGreaterThan(2000);
   });
 });
 

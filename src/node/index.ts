@@ -13,6 +13,7 @@ import { DEFAULT_UA, FetchProtectionError, fetchProtected, type FetchProtectedRe
 import { emitFetchLog, getFetchLogSink, logUrl } from './fetch-log.js';
 import type { FetchPolicyOptions } from './fetch-policy.js';
 import { assertSafeUrl } from './ssrf-guard.js';
+import { yamlString as yq } from './yaml-scalar.js';
 import { CORE_VERSION } from '../shared/constants.js';
 
 export interface FetchAndConvertOptions extends HtmlToMarkdownOptions, FetchPolicyOptions {
@@ -29,7 +30,6 @@ type ResponseSource = 'markdown-response' | 'text-response';
 // see the same shape as html-to-md output. `extractor_source` says that no
 // conversion happened, because a caller measuring conversion quality needs to know.
 const wrapMdWithFrontmatter = (raw: string, url: string, title: string, source: ResponseSource): string => {
-  const yq = (s: string): string => '"' + String(s).replace(/"/g, '\\"') + '"';
   const fm = [
     '---',
     `title: ${yq(title)}`,

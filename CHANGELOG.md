@@ -2,6 +2,32 @@
 
 All notable changes to `@page2ai/core`.
 
+## 0.4.36
+
+- **The SSRF guard decides IPv6 on the parsed address** (P2A-127, from a code audit). Until 0.4.35 it compared text
+  prefixes, and IPv4-compatible addresses (`::/96`, deprecated by RFC 4291) matched none of them: `http://[::7f00:1]/`
+  (127.0.0.1) and `http://[::a9fe:a9fe]/` (169.254.169.254) passed the guard. On the hosts measured (Windows 11 and
+  the hosted server) the connection then failed for lack of a route; on a host that routes that range the guard was the
+  only defense. Now an IPv6 address (a URL literal, an AAAA answer in any form getaddrinfo prints, such as
+  `::127.0.0.1` or one with a `%zone`, a redirect target) is allowed only inside global unicast `2000::/3` and outside
+  the blocks of the IANA IPv6 Special-Purpose Address Space that are not globally reachable or carry an IPv4 address.
+  Refused for the first time besides `::/96`: the rest of `::/8` and everything else outside `2000::/3` (site-local
+  `fec0::/10`, multicast `ff00::/8`, SRv6 `5f00::/16`, the reserved space), all of `2001::/23` (Teredo was refused
+  before; now also benchmarking, ORCHID and the anycast entries), documentation `3fff::/20`, and text that is not one
+  address. Unchanged: the IPv4 rules, `::ffff:0:0/96`, NAT64 `64:ff9b::/32`, 6to4, `fc00::/7`, `fe80::/10`. The reason
+  names the block, e.g. `IPv6 in blocked range (IPv4-compatible ::/96)`, after the unchanged `SSRF guard blocked <url>: `.
+- **Frontmatter that every YAML parser reads** (P2A-126, from the same audit). The writers escaped only the double
+  quote, so a title, description, author, language or source address holding a backslash (`C:\Users\Igor`,
+  `Regex \q test`; the URL parser keeps a backslash in the query) made a block that PyYAML and the other parsers
+  refused, and an agent reading it lost every field. One writer now serves the page frontmatter, the frontmatter of a
+  Markdown or text response and the extraction-failed document (which wrote its source address unescaped): a
+  double-quoted scalar with only the escapes JSON, YAML 1.1 and YAML 1.2 share (`\\`, `\"`, `\n`, `\r`, `\t`, and a
+  4-digit `\u` escape for the C0 and C1 controls, DEL, U+2028, U+2029, the byte-order mark, U+FFFE and U+FFFF; a lone
+  surrogate becomes U+FFFD). The Chrome extension writes its own frontmatter and is not changed by this release.
+- Tests: every IPv6 spelling of each address (full, padded upper-case, the URL parser's, getaddrinfo's, a dotted tail)
+  is checked against Node's own parser (`net.BlockList`) on the same blocks; the frontmatter blocks are parsed back with
+  the `yaml` package as YAML 1.2 and 1.1 (new dev dependency). Both bugs' tests fail on the 0.4.35 source.
+
 ## 0.4.35
 
 - **Bot walls are named, not returned as the page** (BL-74 item 2; P2A-096, P2A-097, P2A-122). `fetchProtected`
