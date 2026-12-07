@@ -4,7 +4,8 @@
 // Two layers:
 //   assertSafeUrl(url)          - synchronous string-level checks: scheme,
 //                                 blocked hostnames (trailing dot stripped),
-//                                 IP-literal ranges.
+//                                 IP-literal ranges (IPv6 on the parsed
+//                                 128-bit address since 0.4.36).
 //   assertSafeUrlResolved(url)  - assertSafeUrl + DNS resolution: EVERY address
 //                                 the hostname resolves to must pass the IP
 //                                 checks. Closes the v0.1 gap where a public
@@ -38,19 +39,79 @@ const BLOCKED_IPV4_PATTERNS: RegExp[] = [
   /^192\.175\.48\./,                    // 192.175.48.0/24 Direct Delegation AS112 Service (RFC 7534)
 ];
 
-const BLOCKED_IPV6_PREFIXES: string[] = [
-  '::1',      // loopback
-  '::ffff:',  // IPv4-mapped (blanket: blocks the whole mapped form)
-  // link-local is fe80::/10, i.e. fe80 through febf (T109: only `fe80:` was blocked, fe90::1 passed).
-  // A shorter address such as fe9::1 is 0fe9::1, IETF-reserved and unroutable, so over-blocking it is harmless.
-  'fe8', 'fe9', 'fea', 'feb',
-  'fc',       // unique local (fc00::/7)
-  'fd',       // unique local
-  '64:ff9b:', // NAT64 well-known (RFC 6146) + local-use (RFC 8215) — embeds IPv4
-  '2002:',    // 6to4 (RFC 3056) — embeds IPv4 in bits 16-47
-  '2001:db8:',// documentation (RFC 3849)
-  '100:',     // discard-only (RFC 6666); rest of 0100::/16 is unassigned
+// IPv6 is decided on the parsed 128-bit address (P2A-127, core 0.4.36). Until 0.4.35 the check compared text
+// prefixes, and the IPv4-compatible form ::/96 (RFC 4291 2.5.5.1, deprecated) matched none of them: [::7f00:1]
+// (127.0.0.1) and [::a9fe:a9fe] (169.254.169.254) passed. Now an IPv6 address is allowed only inside global unicast
+// 2000::/3 and outside every block below: the blocks of the IANA IPv6 Special-Purpose Address Space (last updated
+// 2025-10-09) that are not globally reachable or carry an IPv4 address, plus the deprecated site-local range and
+// multicast. All of 2001::/23 is refused, its globally reachable anycast and AMT entries included: none of them
+// serves web pages. Outside 2000::/3 everything is refused (::/8 with every IPv4-embedding form, the reserved and
+// unassigned space, unique local, link-local, multicast), and so is text that does not parse as an address.
+// The first matching block names the reason, so a narrow block comes before the wide one that holds it.
+const IPV6_BLOCKS: ReadonlyArray<readonly [network: string, bits: number, name: string]> = [
+  ['::', 128, 'unspecified ::/128'],
+  ['::1', 128, 'loopback ::1/128'],
+  ['::ffff:0:0', 96, 'IPv4-mapped ::ffff:0:0/96'],
+  ['::ffff:0:0:0', 96, 'IPv4-translated ::ffff:0:0:0/96'],
+  ['::', 96, 'IPv4-compatible ::/96'],
+  ['64:ff9b::', 32, 'NAT64 64:ff9b::/96 and 64:ff9b:1::/48'],
+  ['100::', 64, 'discard-only 100::/64'],
+  ['2001::', 32, 'Teredo 2001::/32'],
+  ['2001::', 23, 'IETF protocol assignments 2001::/23'],
+  ['2001:db8::', 32, 'documentation 2001:db8::/32'],
+  ['2002::', 16, '6to4 2002::/16'],
+  ['3fff::', 20, 'documentation 3fff::/20'],
+  ['5f00::', 16, 'SRv6 SIDs 5f00::/16'],
+  ['fc00::', 7, 'unique local fc00::/7'],
+  ['fe80::', 10, 'link-local fe80::/10'],
+  ['fec0::', 10, 'site-local fec0::/10'],
+  ['ff00::', 8, 'multicast ff00::/8'],
 ];
+
+const parseIpv4Dotted = (text: string): number | null => {
+  const parts = text.split('.');
+  if (parts.length !== 4) return null;
+  let value = 0;
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part) || Number(part) > 255) return null;
+    value = value * 256 + Number(part);
+  }
+  return value;
+};
+
+// Any RFC 4291 text form: zero compression, leading zeros, either case, an embedded dotted IPv4 tail (getaddrinfo
+// prints ::/96 and ::ffff:0:0/96 answers that way), a %zone suffix. Returns the 128-bit value, or null when the text
+// is not one IPv6 address. Exported for the tests; the package root does not export it.
+export const parseIpv6 = (text: string): bigint | null => {
+  let s = text.toLowerCase();
+  const zone = s.indexOf('%');
+  if (zone >= 0) s = s.slice(0, zone);
+  const lastColon = s.lastIndexOf(':');
+  if (lastColon < 0) return null;
+  if (s.includes('.', lastColon)) {
+    const v4 = parseIpv4Dotted(s.slice(lastColon + 1));
+    if (v4 === null) return null;
+    s = `${s.slice(0, lastColon + 1)}${Math.floor(v4 / 65536).toString(16)}:${(v4 % 65536).toString(16)}`;
+  }
+  const halves = s.split('::');
+  if (halves.length > 2) return null;
+  const groupsOf = (part: string): string[] => (part === '' ? [] : part.split(':'));
+  const head = groupsOf(halves[0]);
+  const tail = halves.length === 2 ? groupsOf(halves[1]) : [];
+  const zeros = halves.length === 2 ? 8 - head.length - tail.length : 0;
+  if (halves.length === 2 ? zeros < 1 : head.length !== 8) return null;
+  let value = 0n;
+  for (const group of [...head, ...new Array<string>(zeros).fill('0'), ...tail]) {
+    if (!/^[0-9a-f]{1,4}$/.test(group)) return null;
+    value = (value << 16n) | BigInt(parseInt(group, 16));
+  }
+  return value;
+};
+
+const IPV6_RANGES = IPV6_BLOCKS.map(([network, bits, name]) => {
+  const shift = BigInt(128 - bits);
+  return { shift, top: (parseIpv6(network) as bigint) >> shift, name };
+});
 
 const BLOCKED_HOSTNAMES = new Set([
   'localhost',
@@ -85,16 +146,12 @@ const normalizeHost = (hostname: string): string => {
 export const findIpBlockReason = (addr: string): string | null => {
   const a = addr.toLowerCase();
   if (a.includes(':')) {
-    if (a === '::' || a === '::1') return 'IPv6 loopback/unspecified';
-    for (const prefix of BLOCKED_IPV6_PREFIXES) {
-      if (a.startsWith(prefix)) return `IPv6 in blocked range (${prefix})`;
+    const value = parseIpv6(a);
+    if (value === null) return 'IPv6 address that does not parse';
+    for (const { shift, top, name } of IPV6_RANGES) {
+      if (value >> shift === top) return `IPv6 in blocked range (${name})`;
     }
-    // Teredo 2001::/32 — two canonical forms: 2001::x (all-zero groups compressed)
-    // and 2001:0:x (group 1 explicit zero). Must not match 2001:db8: (documentation,
-    // already caught) or 2001:4860: (Google DNS, legitimate).
-    if (a.startsWith('2001::') || a.startsWith('2001:0:')) {
-      return 'IPv6 in blocked range (Teredo 2001::/32)';
-    }
+    if (value >> 125n !== 1n) return 'IPv6 outside global unicast 2000::/3';
     return null;
   }
   if (isIpv4Literal(a)) {
