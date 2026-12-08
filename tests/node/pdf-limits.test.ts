@@ -63,6 +63,11 @@ describe('P2A-098: limits around the PDF reader thread', () => {
     expect(await codeOf(readWith('grow-heap', { pdfTimeoutMs: 15000 }))).toBe('pdf-memory');
   }, 20000);
 
+  it("starts the reader without the host's command-line flags (0.5.1: --input-type broke 0.5.0)", async () => {
+    const r = await readWith('execargv');
+    expect(r.markdown).toContain('execArgv=[]');
+  });
+
   it('refuses a reader that ends without an answer: pdf-broken', async () => {
     expect(await codeOf(readWith('exit'))).toBe('pdf-broken');
   });

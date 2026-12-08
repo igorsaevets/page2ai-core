@@ -278,6 +278,9 @@ const runReader = (
           maxRawChars: limits.maxChars * 2 + 65536,
         },
         resourceLimits: { maxOldGenerationSizeMb: _pdfInternals.heapMb, stackSizeMb: WORKER_STACK_MB },
+        // None of the host's command-line flags: a thread inherits them by default, and some do not apply to a thread
+        // started from a file (`node --input-type=module -e ...` made 0.5.0's reader fail to start, T376).
+        execArgv: [],
         // The thread's stdout and stderr are not the process's: an MCP server's stdout carries its protocol.
         stdout: true,
         stderr: true,
