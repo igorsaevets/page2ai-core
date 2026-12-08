@@ -2,6 +2,13 @@
 
 All notable changes to `@page2ai/core`.
 
+## 0.5.1
+
+- **The PDF reader starts in any host** (P2A-098). 0.5.0's reader thread inherited the host's command-line flags, and
+  a host started as `node --input-type=module -e ...` made it fail at start (`pdf-broken`, «--input-type can only be
+  used with string input»): found by the registry check right after the 0.5.0 release. The thread now starts with
+  none of the host's flags (`execArgv: []`); a test reads the thread's own flags back.
+
 ## 0.5.0
 
 - **PDFs with a text layer can be read** (P2A-098), when the caller asks: `fetchAndConvert(url, { pdf: true })`. Until
