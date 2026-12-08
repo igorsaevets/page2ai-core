@@ -96,6 +96,7 @@ import {
   type BotWall,
 } from './bot-wall.js';
 import { aiAudienceLabels } from './ai-document.js';
+import { DEFAULT_MAX_PDF_BYTES, PDF_CONTENT_TYPE, PDF_SNIFF_BYTES, PDF_SNIFF_CONTENT_TYPE, pdfHeaderOffset } from './pdf-detect.js';
 
 export interface FetchProtectedOptions extends FetchPolicyOptions {
   timeoutMs?: number;
@@ -106,10 +107,20 @@ export interface FetchProtectedOptions extends FetchPolicyOptions {
   acceptContentTypes?: RegExp;
   /** Stops the fetch like its timeout does. Default: the signal of an enclosing runWithFetchSignal(). */
   signal?: AbortSignal;
+  /**
+   * Also accept a PDF (0.5.0, P2A-098): an answer typed `application/pdf` or `application/x-pdf`, or an untyped or
+   * octet-stream answer whose first 1,024 bytes hold `%PDF-` (pdf-detect.ts). Its bytes come back in `pdf`.
+   */
+  pdf?: boolean;
+  /** The most PDF bytes read (default DEFAULT_MAX_PDF_BYTES, 32 MiB); `maxBytes` stays the cap for everything else. */
+  maxPdfBytes?: number;
 }
 
 export interface FetchProtectedResult {
+  /** The body as UTF-8 text; empty when the body is a PDF (`pdf`). */
   text: string;
+  /** The body's bytes when it is a PDF (only with the `pdf` option). */
+  pdf?: Buffer;
   finalUrl: string;
   contentType: string;
   bytesRead: number;
@@ -184,7 +195,12 @@ export const isTlsNegotiationFailure = (err: unknown): boolean => {
 /** Where some FetchProtectionErrors come from, for a caller that must tell them apart (loadRobotsTxt does). */
 // fetchAndConvert adds two (0.4.37): `markdown-copy`, Markdown sent for a page address, and `ai-document`, a text answer
 // the server labels as written for AI clients (P2A-091).
-export type FetchProtectionCode = 'redirect' | 'ssrf' | 'dns' | 'no-body' | 'bot-wall' | 'markdown-copy' | 'ai-document';
+// The `pdf-` codes (0.5.0, P2A-098) come with the `pdf` option only: `pdf-not-pdf` and `pdf-too-large` from the fetch,
+// the others from the reader (pdf.ts).
+export type FetchProtectionCode =
+  | 'redirect' | 'ssrf' | 'dns' | 'no-body' | 'bot-wall' | 'markdown-copy' | 'ai-document'
+  | 'pdf-not-pdf' | 'pdf-too-large' | 'pdf-encrypted' | 'pdf-no-text' | 'pdf-broken' | 'pdf-page-range' | 'pdf-timeout'
+  | 'pdf-memory' | 'pdf-reader-missing' | 'pdf-reader-version' | 'pdf-node-version';
 
 export class FetchProtectionError extends Error {
   /** The message without its `fetch-protected:` prefix and url suffix. */
@@ -389,7 +405,11 @@ interface RawFetchResult {
   cacheControl?: string;
   /** A page answer's AI-audience labels (ai-document.ts), possibly empty. */
   audienceLabels?: string[];
+  /** The body is a PDF (only with the `pdf` option). */
+  pdf?: boolean;
 }
+
+const bytesText = (n: number): string => n.toLocaleString('en-US');
 
 const errorText = (e: unknown): string => {
   const code = (e as { code?: unknown }).code;
@@ -796,17 +816,39 @@ const fetchProtectedRaw = async (
         throw new BotWallError(wall, resp.status, resp.statusText, rawUrl);
       }
     }
+    // Every refusal from here on cancels the body: an unread body keeps its connection busy (P2A-098, T375).
     if (!resp.ok) {
+      try { await resp.body?.cancel(); } catch { /* best effort */ }
       throw new FetchProtectionError(
         `HTTP ${resp.status} ${resp.statusText}, content-type=${contentType}`,
         rawUrl,
       );
     }
-    if (!accept.test(contentType)) {
+    // A PDF (0.5.0, P2A-098; pdf-detect.ts), only when the caller asked for PDFs: a body typed as a PDF, or a body
+    // whose type says nothing, may be one; its first PDF_SNIFF_BYTES bytes decide. Without the option nothing here
+    // changes the answer (the same refusal, the same caps).
+    const pdfMode = mode === 'page' && opts.pdf === true;
+    const pdfDeclared = pdfMode && PDF_CONTENT_TYPE.test(contentType);
+    const pdfSniffed = pdfMode && !pdfDeclared && PDF_SNIFF_CONTENT_TYPE.test(contentType);
+    if (!pdfDeclared && !pdfSniffed && !accept.test(contentType)) {
+      try { await resp.body?.cancel(); } catch { /* best effort */ }
       throw new FetchProtectionError(
         `content-type "${contentType}" not in accepted set`,
         rawUrl,
       );
+    }
+    const maxPdfBytes = opts.maxPdfBytes ?? DEFAULT_MAX_PDF_BYTES;
+    if (pdfDeclared) {
+      const declared = Number(resp.headers.get('content-length') ?? '');
+      if (Number.isFinite(declared) && declared > maxPdfBytes) {
+        try { await resp.body?.cancel(); } catch { /* best effort */ }
+        throw new FetchProtectionError(
+          `the PDF is ${bytesText(declared)} bytes (its Content-Length), over the ${bytesText(maxPdfBytes)}-byte cap for ` +
+            'PDFs (maxPdfBytes)',
+          rawUrl,
+          'pdf-too-large',
+        );
+      }
     }
 
     // Read with size cap. reader.read() returns Uint8Array chunks; abort if
@@ -817,36 +859,71 @@ const fetchProtectedRaw = async (
     }
     const chunks: Uint8Array[] = [];
     let bytesRead = 0;
+    // 'maybe-pdf' until PDF_SNIFF_BYTES bytes (or the whole body) came; 'not-pdf': typed as a PDF without being one,
+    // read only as far as a bot wall or an error page needs.
+    let kind = (pdfDeclared || pdfSniffed ? 'maybe-pdf' : 'text') as 'text' | 'pdf' | 'maybe-pdf' | 'not-pdf';
+    const decide = async (): Promise<'text' | 'pdf' | 'not-pdf'> => {
+      const head = Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength)));
+      if (pdfHeaderOffset(head) >= 0) return 'pdf';
+      if (pdfDeclared) return 'not-pdf';
+      if (accept.test(contentType)) return 'text';
+      try { await reader.cancel(); } catch { /* best effort */ }
+      throw new FetchProtectionError(`content-type "${contentType}" not in accepted set`, rawUrl);
+    };
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
       if (!value) continue;
       bytesRead += value.byteLength;
-      if (bytesRead > maxBytes) {
+      chunks.push(value);
+      if (kind === 'maybe-pdf' && bytesRead >= PDF_SNIFF_BYTES) kind = await decide();
+      if (kind === 'not-pdf' && bytesRead > WALL_PAGE_MAX_BYTES) {
+        try { await reader.cancel(); } catch { /* best effort */ }
+        break;
+      }
+      const cap = kind === 'text' ? maxBytes : maxPdfBytes;
+      if (bytesRead > cap) {
         try { await reader.cancel(); } catch { /* best effort */ }
         // robots.txt is read up to its parse limit and the rest ignored (RFC 9309 2.5).
         if (mode === 'robots') {
-          chunks.push(value.subarray(0, value.byteLength - (bytesRead - maxBytes)));
+          chunks[chunks.length - 1] = value.subarray(0, value.byteLength - (bytesRead - maxBytes));
           bytesRead = maxBytes;
           break;
+        }
+        if (kind !== 'text') {
+          throw new FetchProtectionError(
+            `the PDF is more than ${bytesText(cap)} bytes, the cap for PDFs (maxPdfBytes)`,
+            rawUrl,
+            'pdf-too-large',
+          );
         }
         throw new FetchProtectionError(
           `response body exceeds ${maxBytes} bytes cap`,
           rawUrl,
         );
       }
-      chunks.push(value);
     }
+    if (kind === 'maybe-pdf') kind = await decide();
 
     const body = Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength)));
     // A 2xx wall page is small; a larger body is never checked (bot-wall.ts).
-    if (mode === 'page' && bytesRead <= WALL_PAGE_MAX_BYTES) {
+    if (mode === 'page' && kind !== 'pdf' && bytesRead <= WALL_PAGE_MAX_BYTES) {
       const okWall = wallFromOkBody(body.toString('utf-8'));
       if (okWall) throw new BotWallError(okWall, resp.status, resp.statusText, rawUrl);
     }
+    if (kind === 'not-pdf') {
+      const start = body.subarray(0, PDF_SNIFF_BYTES).toString('latin1');
+      throw new FetchProtectionError(
+        `the server labelled its answer "${contentType.split(';')[0]!.trim()}", but its first ${bytesText(PDF_SNIFF_BYTES)} ` +
+          'bytes hold no %PDF- header, so it is not a PDF' +
+          (/^\s*<(?:!doctype|html|head|body|\?xml|!--)/i.test(start) ? '; it starts like an HTML page (an error page?)' : ''),
+        rawUrl,
+        'pdf-not-pdf',
+      );
+    }
     const cacheControl = mode === 'robots' ? resp.headers.get('cache-control') ?? undefined : undefined;
     const audienceLabels = mode === 'page' ? aiAudienceLabels((name) => resp.headers.get(name)) : undefined;
-    return { body, finalUrl, contentType, bytesRead, statusCode: resp.status, cacheControl, audienceLabels };
+    return { body, finalUrl, contentType, bytesRead, statusCode: resp.status, cacheControl, audienceLabels, pdf: kind === 'pdf' };
   } catch (e) {
     // Keep the SSRF reason visible to callers when a redirect hop was blocked.
     if (e instanceof SsrfBlockedError) {
@@ -882,6 +959,7 @@ const failureReason = (e: unknown): string => {
   if (e instanceof TlsCertificateError || isTlsNegotiationFailure(e)) return 'tls';
   if (e instanceof BotWallError) return 'bot-wall';
   if (e instanceof FetchProtectionError) {
+    if (e.code?.startsWith('pdf-')) return e.code;
     if (e.code === 'redirect') return 'redirects';
     if (e.code === 'dns') return 'dns';
     if (e.code === 'ssrf') return 'blocked-address';
@@ -951,7 +1029,7 @@ const logFetchOutcome = (
     causes,
     ...(e instanceof TlsCertificateError ? { code: e.failure.kind } : code === undefined ? {} : { code }),
   };
-  if (track.answer && ['http-status', 'content-type', 'too-large', 'no-body', 'bot-wall'].includes(reason)) {
+  if (track.answer && (['http-status', 'content-type', 'too-large', 'no-body', 'bot-wall'].includes(reason) || reason.startsWith('pdf-'))) {
     entry.status = track.answer.status;
     if (Object.keys(track.answer.headers).length > 0) entry.headers = track.answer.headers;
   }
@@ -974,7 +1052,8 @@ export const fetchProtected = async (
     throw e;
   }
   return {
-    text: stripBom(r.body.toString('utf-8')),
+    text: r.pdf ? '' : stripBom(r.body.toString('utf-8')),
+    ...(r.pdf ? { pdf: r.body } : {}),
     finalUrl: r.finalUrl,
     contentType: r.contentType,
     bytesRead: r.bytesRead,

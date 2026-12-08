@@ -74,6 +74,7 @@ Fetches a URL and converts it to Markdown. Async.
 - `opts.allowedPorts` (number[]) — ports the fetch may use, on the URL and on every redirect hop (default: any port, or the comma-separated list in `PAGE2AI_ALLOWED_PORTS`)
 - `opts.extraBlockedIps` (string[]) — IP addresses or CIDR ranges refused besides the built-in ones below (default: none, or the comma-separated list in `PAGE2AI_EXTRA_BLOCKED_IPS`)
 - `opts.signal` (AbortSignal) — stops the fetch the way the timeout does; `runWithFetchSignal(signal, fn)` makes a signal reach every fetch inside `fn` when code in between does not pass options along
+- `opts.pdf` (boolean, 0.5.0) — read a PDF's text layer instead of refusing the PDF (default: off); see [PDFs](#pdfs). With it: `opts.maxPdfBytes` (default 32 MiB), `opts.pdfPages` (`"4"`, `"4-9"` or `"4-"`), `opts.maxPdfPages` (default 500), `opts.maxPdfChars` (default 2,000,000), `opts.pdfTimeoutMs` (default 20,000)
 - ...all `htmlToMarkdown` options
 
 The two lists and the variables only restrict: they cannot allow an address the guard refuses. They are meant for a server that fetches pages for other people (the hosted Page2AI MCP endpoint sets `PAGE2AI_ALLOWED_PORTS=80,443` and blocks its own public address). A value that does not parse makes every fetch fail rather than run without the rule.
@@ -194,6 +195,40 @@ bare-string agent's key set from the origin itself, so serve the directory at th
 `directoryResponse` returns the JWK Set with its media type, `Content-Digest` and one possession proof for the key, over
 `"@authority";req` and `content-digest` (valid for 24 hours, cached for one), and returns nothing for a Host that is not
 a plain host[:port] naming the signer's own, so the key set cannot be re-served as another host's.
+
+## PDFs
+
+Since 0.5.0, `fetchAndConvert(url, { pdf: true })` reads a PDF that carries a text layer (P2A-098). It is off by
+default: without the option a PDF is refused as before.
+
+```bash
+npm install @page2ai/core unpdf@3.0.0   # unpdf is an optional peer: needed for PDFs only
+```
+
+- **What counts as a PDF:** an answer typed `application/pdf` or `application/x-pdf`, or an untyped or octet-stream
+  answer whose first 1,024 bytes hold `%PDF-`. The bytes decide; a `.pdf` address that serves HTML is HTML.
+- **What comes back:** the frontmatter says `extractor_source: pdf` and gives `pdf_reader`, `pdf_pages`,
+  `pdf_pages_read` (plus `pdf_pages_without_text`, `pdf_pages_failed`, `truncated`, `truncated_reason` when they apply).
+  Each page starts with an HTML comment, `<!-- page 12 -->` (`<!-- page 3 (printed iii) -->` when the printed number
+  differs). Lines come as pdf.js extracts them: running headers and footers stay, hyphenated words stay split, columns
+  come in pdf.js order. Text that would read as Markdown structure gets a backslash. A page with no text gets a line
+  saying so. `result.pdf` holds the same counts.
+- **Caps:** 32 MiB (`maxPdfBytes`), 500 pages (`maxPdfPages`), 2,000,000 characters cut at a page boundary
+  (`maxPdfChars`), 20 s for the reader after the download (`pdfTimeoutMs`). A capped read ends with a line naming the
+  pages not read and the `pdfPages` value that reads them. The fetch timeout (`timeoutMs`, 15 s) still covers the
+  download: raise it for large PDFs on slow servers.
+- **Refused, with a code** (`FetchProtectionError.code`, and the same `reason` in failed.jsonl): `pdf-encrypted` (needs
+  a user password; owner-password-only PDFs are read), `pdf-no-text` (a scan: no OCR), `pdf-broken`, `pdf-page-range`,
+  `pdf-timeout`, `pdf-memory`, `pdf-not-pdf`, `pdf-too-large`, `pdf-reader-missing`, `pdf-reader-version` (core reads
+  with unpdf 3.0.0 exactly), `pdf-node-version`. `pdfSupportProblem()` answers at start-up, loading nothing.
+- **Node:** reading needs Node 22.13.0 or later (`PDF_MIN_NODE`, pdf.js 6.5.438's own floor). Core itself still runs
+  on Node 20.18.1 and later for everything else.
+- **Isolation, and its limits:** the reader runs in a `worker_threads` thread with the PDF's bytes only (no URL, no
+  font, CMap or wasm folder, no system fonts), a 256 MB heap limit, a watchdog on the process's resident memory, at
+  most 2 such threads per process, and its stdout and stderr kept from the process's. These are a courtesy to the host,
+  **not a security boundary**: a thread shares the process, and its heap limit leaves Buffers and wasm memory out. A
+  service that reads PDFs for other people should run the reader in a child process under an operating-system memory
+  cap. PDFs whose fonts need predefined CMaps (some CJK documents) may lose text: no CMap folder is given to pdf.js.
 
 ## What it does NOT do
 

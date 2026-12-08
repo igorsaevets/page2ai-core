@@ -23,8 +23,11 @@ jobs:
       # on the Node 20 leg. The leg stays: it is the minimum runtime (engines.node >=20.18.1,
       # set by undici 7). Node 20 reached end of life on 2026-04-30; when Vitest stops running
       # on 20, raise engines.node rather than pinning Vitest back.
+      # PDF reading (0.5.0) needs Node 22.13.0 or later (PDF_MIN_NODE, pdf.js 6.5.438's engines): 22.13.0 is that
+      # floor run as is, 22 the newest 22.x; on 20 the PDF tests check the refusal instead (pdf-node-version).
+      fail-fast: false
       matrix:
-        node: [20, 24]
+        node: [20, '22.13.0', 22, 24, 26]
     steps:
       - name: Checkout
         uses: actions/checkout@v7

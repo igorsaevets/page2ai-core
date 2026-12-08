@@ -45,9 +45,28 @@ export interface ConversionResult {
   // 'markdown-response': the URL names a Markdown or text file (.md, .txt, ...), returned as is.
   // 'text-response': any other text/plain response (source code, JSON, a log, a script), returned
   // in a fenced code block, every line kept (0.4.26, P2A-090).
-  source: 'html-parse' | 'markdown-response' | 'text-response';
+  // 'pdf': a PDF's text layer, read with fetchAndConvert's `pdf` option (0.5.0, P2A-098).
+  source: 'html-parse' | 'markdown-response' | 'text-response' | 'pdf';
   /** fetchAndConvert only (0.4.35): the site answered with its sign-in page or form, not the page's content. */
   signIn?: SignInWall;
+  /** fetchAndConvert with `pdf: true` only (0.5.0): what was read of the PDF. */
+  pdf?: PdfSummary;
+}
+
+/** What fetchAndConvert read of a PDF (0.5.0, P2A-098); the frontmatter carries the same as `pdf_*` fields. */
+export interface PdfSummary {
+  /** The PDF's page count. */
+  pages: number;
+  /** The pages read, "1-120" (or "7"). */
+  pagesRead: string;
+  /** Pages read that hold no text (a scan or a picture on that page). */
+  pagesWithoutText: number;
+  /** Pages pdf.js failed on; each has a line saying so instead of its text. */
+  failedPages: number[];
+  /** Set when a cap stopped the read: why, and the `pdfPages` value that reads the rest. */
+  truncated?: { reason: string; next: string };
+  /** The reader and its pdf.js, e.g. "unpdf 3.0.0 (pdf.js 6.5.438)". */
+  reader: string;
 }
 
 /** A sign-in wall (BL-74 item 3, P2A-115), recognised by fetchAndConvert on a page it fetched. */

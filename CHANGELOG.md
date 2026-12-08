@@ -2,6 +2,54 @@
 
 All notable changes to `@page2ai/core`.
 
+## 0.5.0
+
+- **PDFs with a text layer can be read** (P2A-098), when the caller asks: `fetchAndConvert(url, { pdf: true })`. Until
+  now every PDF was refused (`content-type "application/pdf" not in accepted set`), and agents doing legal or government
+  research left for other tools: in one logged run 11 of 23 primary sources were PDFs. Without the option nothing
+  changes: the same refusal, byte for byte, and the same caps.
+  - A PDF is an answer typed `application/pdf` or `application/x-pdf` (parameters allowed), or an untyped or
+    octet-stream answer whose first 1,024 bytes hold `%PDF-` (pdf.js and Acrobat accept junk before the header). The
+    bytes decide: a typed PDF without the header is refused (`pdf-not-pdf`; usually an error page), and a `.pdf`
+    address that serves HTML is converted as HTML.
+  - The reader is [unpdf](https://github.com/unjs/unpdf) 3.0.0 (pdf.js 6.5.438 inside), an **optional peer
+    dependency**: `npm install unpdf@3.0.0` beside core. It runs in a `worker_threads` thread, never on the caller's
+    thread (pdf.js keeps globals per realm; a host with its own pdf.js stays untouched), gets the PDF's bytes and
+    nothing else (no URL, no font, CMap or wasm folder, no system fonts), and reads page by page, releasing each page.
+  - Reading needs **Node 22.13.0 or later** (pdf.js 6.5.438's own engines). `engines` stays `>=20.18.1`: HTML on
+    Node 20 is unchanged, and a PDF there is refused with `pdf-node-version` before anything is loaded.
+  - The Markdown: core's frontmatter with `extractor_source: pdf`, `pdf_reader`, `pdf_pages`, `pdf_pages_read`
+    (and `pdf_pages_without_text`, `pdf_pages_failed`, `truncated`, `truncated_reason` when they apply); the title
+    from the PDF unless it is empty, «Untitled» or «Microsoft Word - ...», else the file name; one HTML comment per page
+    (`<!-- page 12 -->`, `<!-- page 3 (printed iii) -->`), never a heading; every line as extracted, with a backslash
+    before anything that would make it Markdown structure (a heading, an HTML block or a forged page marker, a fence,
+    a setext underline, a quote, a table row, a link reference definition). No header or footer stripping, no
+    dehyphenation, no paragraph joining, no column reordering. `ConversionResult.source` is `pdf` and
+    `ConversionResult.pdf` holds the counts.
+  - Caps: `maxPdfBytes` (32 MiB; refused with the size, `pdf-too-large`, from Content-Length before reading when the
+    server gives one), `maxPdfPages` (500) and `maxPdfChars` (2,000,000, cut at a page boundary) end the read with
+    `truncated` and a line saying which pages were not read and the `pdfPages` value that reads them (`"4"`, `"4-9"`,
+    `"4-"`), `pdfTimeoutMs` (20 s after the download; the thread is stopped, `pdf-timeout`).
+  - Refusals, each a `FetchProtectionError` with its code and a line in failed.jsonl (no PDF metadata, no text):
+    `pdf-encrypted` (a user password; a PDF with an owner password only is read, as every viewer opens it),
+    `pdf-no-text` (no page holds text: a scan, and core does no OCR), `pdf-broken`, `pdf-page-range`, `pdf-timeout`,
+    `pdf-memory`, `pdf-not-pdf`, `pdf-too-large`, `pdf-reader-missing`, `pdf-reader-version`, `pdf-node-version`.
+    `pdfSupportProblem()` tells at start-up whether this process can read PDFs at all, loading nothing.
+  - The thread's limits are a courtesy to the host, not a security boundary: a heap limit of 256 MB, a watchdog that
+    stops the thread when the process's resident memory grows by more than 1 GiB (a Worker's heap limit leaves Buffers
+    and wasm memory out), at most 2 PDF threads per process (more wait), and its stdout and stderr never reach the
+    process's (an MCP server's stdout carries its protocol). A server that reads PDFs for strangers runs the reader
+    in a child process under an operating-system memory cap.
+  - Measured on 10 real PDFs (court opinions, a 207-page three-column Federal Register rule, an arXiv paper, agency
+    lists; Node 24, Windows): the same words as unpdf's own extraction (recall 1.0000 on all 10), 95-888 ms each
+    including the thread's start, 1,197,717 characters for the 207 pages. Resident memory levels off over repeated
+    reads (60 reads of an 8-page PDF: 109-131 MB).
+- Every refusal after the answer's status line now cancels the body (an HTTP error and a refused content type did
+  not), so an unread body no longer holds its connection.
+- The pages are synthetic in the tests (`tests/node/fixtures/pdf-fixture.ts` builds them; the two encrypted ones come
+  from `make_encrypted_pdfs.py` with pypdf): 80 new tests, 30 of them fail on 0.4.37 (the other 3 there are controls
+  that must pass on both, and pdf-limits.test.ts cannot load on 0.4.37).
+
 ## 0.4.37
 
 - **A text the server labels as written for AI clients is not returned as the page** (P2A-091). docs.jina.ai answers
