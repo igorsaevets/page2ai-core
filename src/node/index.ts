@@ -13,6 +13,7 @@ import { DEFAULT_UA, FetchProtectionError, fetchProtected, type FetchProtectedRe
 import { emitFetchLog, getFetchLogSink, logUrl } from './fetch-log.js';
 import type { FetchPolicyOptions } from './fetch-policy.js';
 import { assertSafeUrl } from './ssrf-guard.js';
+import { pdfReadLimits, pdfToMarkdown } from './pdf.js';
 import { yamlString as yq } from './yaml-scalar.js';
 import { CORE_VERSION } from '../shared/constants.js';
 
@@ -22,6 +23,21 @@ export interface FetchAndConvertOptions extends HtmlToMarkdownOptions, FetchPoli
   userAgent?: string;
   // Stops the fetch like its timeout does (fetch-policy.ts: also reaches it through runWithFetchSignal).
   signal?: AbortSignal;
+  /**
+   * Read a PDF's text layer instead of refusing the PDF (0.5.0, P2A-098; off by default). Needs Node 22.13 or later
+   * and the optional package unpdf 3.0.0 beside core (`npm install unpdf@3.0.0`); see pdf.ts.
+   */
+  pdf?: boolean;
+  /** The most PDF bytes downloaded (default 32 MiB); `maxBytes` stays the cap for everything else. */
+  maxPdfBytes?: number;
+  /** The PDF pages to read: "4", "4-9" or "4-" (to the end). Default: from page 1. */
+  pdfPages?: string;
+  /** The most PDF pages read in one call (default 500). */
+  maxPdfPages?: number;
+  /** The most characters of PDF text in one call (default 2,000,000), cut at a page boundary. */
+  maxPdfChars?: number;
+  /** How long the PDF reader may take after the download (default 20,000 ms). */
+  pdfTimeoutMs?: number;
 }
 
 type ResponseSource = 'markdown-response' | 'text-response';
@@ -118,6 +134,14 @@ const FENCE_LANGUAGE: Readonly<Record<string, string>> = {
 const SHEBANG_LANGUAGE: Readonly<Record<string, string>> = {
   sh: 'bash', bash: 'bash', dash: 'bash', ksh: 'bash', zsh: 'zsh', python: 'python', node: 'javascript',
   deno: 'typescript', bun: 'javascript', ruby: 'ruby', perl: 'perl', pwsh: 'powershell', php: 'php',
+};
+
+const hostOf = (u: string): string => {
+  try {
+    return new URL(u).hostname;
+  } catch {
+    return '';
+  }
 };
 
 const fileNameOf = (u: string): string => {
@@ -273,6 +297,8 @@ export const fetchAndConvert = async (
   opts: FetchAndConvertOptions = {},
 ): Promise<ConversionResult> => {
   const startedAt = Date.now();
+  // The PDF options are checked before anything is fetched: a malformed page range is the caller's error.
+  const pdfLimits = opts.pdf ? pdfReadLimits(opts) : undefined;
   assertSafeUrl(url);
   // Only the URL the caller named is fetched: no `<url>.md` twin, no llms.txt, and the Accept
   // header is a browser's (BL-49, Igor 2026-10-17: such copies are often stale).
@@ -284,7 +310,28 @@ export const fetchAndConvert = async (
     extraBlockedIps: opts.extraBlockedIps,
     signal: opts.signal,
     acceptContentTypes: TEXT_FILE_PATH.test(pathOf(url)) ? TEXT_FILE_TYPES : undefined,
+    ...(pdfLimits ? { pdf: true, maxPdfBytes: opts.maxPdfBytes } : {}),
   });
+
+  // A PDF (P2A-098, 0.5.0): its text layer, read off the caller's thread (pdf.ts); a refusal is logged with its code.
+  if (resp.pdf && pdfLimits) {
+    try {
+      return await pdfToMarkdown(resp.pdf, {
+        url: resp.finalUrl,
+        fallbackTitle: fileNameOf(resp.finalUrl) || hostOf(resp.finalUrl),
+        includeFrontmatter: opts.includeFrontmatter,
+        limits: pdfLimits,
+        signal: opts.signal,
+      });
+    } catch (e) {
+      if (e instanceof FetchProtectionError && e.code?.startsWith('pdf-')) {
+        try {
+          logPageNotRead(url, resp, { reason: e.code, message: e.reason }, opts, startedAt);
+        } catch { /* a log never changes the outcome */ }
+      }
+      throw e;
+    }
+  }
 
   if (!HTML_CONTENT_TYPE.test(resp.contentType) && !looksLikeHtml(resp.text)) {
     // The URL names a Markdown or text file: that file is the page. Handing it to the HTML parser
@@ -371,7 +418,22 @@ export const fetchAndConvert = async (
 
 // htmlToMarkdown and its types come from convert.ts, the network-free module behind '@page2ai/core/html'.
 export { htmlToMarkdown } from './convert.js';
-export type { ConversionResult, HtmlToMarkdownOptions, SignInWall } from './convert.js';
+export type { ConversionResult, HtmlToMarkdownOptions, PdfSummary, SignInWall } from './convert.js';
+// PDF reading (0.5.0, P2A-098): the defaults, the page-range parser, and a check a caller can run at start-up.
+export {
+  DEFAULT_MAX_PDF_CHARS,
+  DEFAULT_MAX_PDF_PAGES,
+  DEFAULT_PDF_TIMEOUT_MS,
+  MAX_PDF_JOBS,
+  PDF_MIN_NODE,
+  PDF_READER,
+  PDF_READER_VERSION,
+  escapePdfLine,
+  parsePdfPages,
+  pdfSupportProblem,
+  type PdfPageRange,
+} from './pdf.js';
+export { DEFAULT_MAX_PDF_BYTES, pdfHeaderOffset } from './pdf-detect.js';
 export { BotWallError } from './fetch-protected.js';
 export {
   describeBotWall,
