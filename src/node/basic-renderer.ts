@@ -1030,6 +1030,24 @@ const LI_BLOCK_TAGS = new Set(['UL', 'OL', 'PRE', 'TABLE', 'BLOCKQUOTE', 'DIV', 
 const hasBlockContent = (el: Element): boolean =>
   !!el.querySelector('p, div, pre, table, ul, ol, blockquote, figure, dl, section, details, h1, h2, h3, h4, h5, h6');
 
+// A phrasing element or a custom element of an <li> goes below the bullet as a block when it holds what the item's line
+// cannot carry: code lines, list items, table rows, a quote, a definition list. A <span> or a custom element around a
+// <pre> (every code sample on developers.google.com is a <devsite-code>, often in a numbered step) came out of the
+// inline run as one code span per line with its indentation gone, and a list or a table in one was folded into the
+// item's line (P2A-099); Chrome lays each out as a block below the item's text. A <p> or a <div> in one carries only
+// text, which the line keeps: routed here as well, they split one-row flex and float items (an icon beside its text on
+// amazon.com, a Meta docs list) into paragraphs, and an empty validation <div> left a blank line (T379 corpus A/B).
+// Four kinds keep the item's line: a link (a card link stays `- [Title text](url)`, as menus and card lists are
+// written), a button and a label (controls), and an aria-hidden element, which the block walk would drop while the
+// inline run prints it (T109: aria-hidden is not hidden from the screen). Block tags outside LI_BLOCK_TAGS (<aside>,
+// <article>, <header>, <form>) are left as they were: routed here, a Starlight aside lost its title, an aria-hidden
+// <p> beside the aside's aria-label (T379 corpus A/B).
+const LI_LINE_KEEPERS = new Set(['A', 'BUTTON', 'LABEL']);
+const LINE_BREAKING_BLOCKS = 'pre, ul, ol, table, blockquote, dl';
+const isItemBlockHolder = (c: Element): boolean =>
+  (PHRASING_TAGS.has(c.tagName) || c.tagName.includes('-')) && !LI_LINE_KEEPERS.has(c.tagName) && !isAriaHidden(c) &&
+  !!c.querySelector(LINE_BREAKING_BLOCKS);
+
 // One <li>, rendered in DOCUMENT ORDER: inline runs and block children interleave exactly as
 // authored. The first approach rendered all inline text first and all blocks after it, which
 // reordered `<li>Text1 <pre>..</pre> Text2</li>` into Text1 Text2 pre — a reviewer-found
@@ -1107,7 +1125,7 @@ const renderListItem = (
         emitText(renderInline(c, opts, capturedPanelEls).trim(), 'para');
         continue;
       }
-      if (LI_BLOCK_TAGS.has(c.tagName)) {
+      if (LI_BLOCK_TAGS.has(c.tagName) || isItemBlockHolder(c)) {
         // A DIV with no block structure of its own is a styling wrapper: fold it into the
         // inline run so the bullet survives. Pushed whole, not as its children, so two such
         // DIVs stay apart (INLINE_BLOCK_GAP) now that inline parts are no longer space-joined.

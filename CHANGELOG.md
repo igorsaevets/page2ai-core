@@ -2,6 +2,20 @@
 
 All notable changes to `@page2ai/core`.
 
+## 0.5.2
+
+- **A code block that a list item holds through an inline element keeps its lines** (P2A-099). A `<pre>` inside a
+  `<span>` or a custom element in a list item (every code sample on developers.google.com is a `<devsite-code>`, often
+  in a numbered step) came out as one inline code span per line, its indentation gone and no fence; a list or a table
+  there was folded into the item's line. Such an element now goes below the bullet as a block, as a `<div>` that holds
+  blocks does, when it holds a `<pre>`, a list, a table, a quote or a definition list. A link, a button, a label and an
+  aria-hidden element keep the item's line, and so does a `<p>` or a `<div>` that carries only text: routed below the
+  bullet too, they split one-row items (an icon beside its text) into paragraphs on the saved pages. Measured on
+  https://developers.google.com/search/docs/appearance/publication-dates: 0 of 2 code blocks exact on 0.5.1, 2 of 2
+  now. 24 synthetic code shapes: 0.5.1 loses the block in 16, 0.5.2 in 3 (a link and a label around the `<pre>`, on
+  purpose, and a table cell, where a GitHub table holds no fence). 316 saved pages: one changed, a Starlight file tree
+  in a step, now a nested list instead of one line.
+
 ## 0.5.1
 
 - **The PDF reader starts in any host** (P2A-098). 0.5.0's reader thread inherited the host's command-line flags, and
