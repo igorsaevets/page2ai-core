@@ -2,6 +2,19 @@
 
 All notable changes to `@page2ai/core`.
 
+## 0.5.3
+
+- **`acceptLanguage: ''` sends no Accept-Language, as documented** (P2A-104). Node's fetch adds `accept-language: *`
+  to a request that sets none (the Fetch standard lets a user agent append one; undici appends `*`), so `''`, the
+  robots.txt read and a certificate-chain download all went out with `*`. Google's developer pages answer `*` with a
+  machine translation into a random language (`<html lang="ja-x-mtfrom-en">` after a redirect to `?hl=ja`). Measured
+  on three developers.google.com pages in one run: 0.5.2 with `''` came back translated in 6 of 9 answers, 0.5.3 in 0
+  of 9, the default (`en-US,en;q=0.5`, since 0.4.32) in 0 of 9. These requests now go out through an undici
+  interceptor that takes the header out of what is sent. A new test reads the headers where a site would, through a
+  real fetch and a local proxy; the older test read the headers core hands to fetch and never saw the `*`. Core 0.4.31
+  and earlier sent that same `*` on every page request (3 of 9 answers translated in the same measurement): the
+  Polish and Chinese pages of P2A-116 came from it, not from a request without the header, as its record says.
+
 ## 0.5.2
 
 - **A code block that a list item holds through an inline element keeps its lines** (P2A-099). A `<pre>` inside a

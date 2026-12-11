@@ -1,5 +1,7 @@
 // The refused / failed logs (fetch-log.ts, Page2AI T339), the default User-Agent and Accept-Language (0.4.32).
 // DNS and fetch are stubbed as in robots-txt-fetch.test.ts; the jsonl sink writes to a fresh temp folder.
+// The headers checked here are the ones core hands to fetch. Node's fetch adds `accept-language: *` after them when
+// none is set (P2A-104), so what goes out on the wire is read in accept-language-wire.test.ts.
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -66,7 +68,7 @@ describe('fetch logs, User-Agent, Accept-Language', () => {
     expect(DEFAULT_UA).toBe(`page2ai-core/${CORE_VERSION} (+https://page2ai.net/fetcher/)`);
   });
 
-  it('a page request carries Accept-Language (P2A-116); robots.txt does not; "" sends none', async () => {
+  it('core hands fetch an Accept-Language for a page only (P2A-116), none for robots.txt or ""', async () => {
     stubFetch({ 'https://site.test/robots.txt': () => robots('User-agent: *\nAllow: /\n'), 'https://site.test/a': () => page() });
     await fetchProtected('https://site.test/a');
     expect(seen[0]!.headers['accept-language']).toBeUndefined();
