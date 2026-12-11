@@ -70,7 +70,7 @@ Fetches a URL and converts it to Markdown. Async.
 - `url` (string) — the URL to fetch
 - `opts.timeoutMs` (number) — abort after N ms (default: `15000`)
 - `opts.userAgent` (string) — custom user agent (default since 0.4.32: `page2ai-core/<version> (+https://page2ai.net/fetcher/)`; before it the link went to this repository); robots.txt is read for the product tokens `Page2AI` and `page2ai-core` whatever user agent is sent
-- `opts.acceptLanguage` (string) — the page request's `Accept-Language` (default since 0.4.32: `en-US,en;q=0.5`, Firefox's for an en-US install; `''` sends none). Without one, some sites picked the language themselves (Google's developer pages answered in Polish and in Chinese)
+- `opts.acceptLanguage` (string) — the page request's `Accept-Language` (default since 0.4.32: `en-US,en;q=0.5`, Firefox's for an en-US install; `''` sends none). Node's fetch adds `Accept-Language: *` to a request that sets none, and some sites answer `*` in a language of their own choosing (Google's developer pages with a machine translation: Polish, Chinese, Thai and others). Since 0.5.3 nothing is sent for `''`, for robots.txt or for a certificate-chain download; before it these carried that `*`
 - `opts.allowedPorts` (number[]) — ports the fetch may use, on the URL and on every redirect hop (default: any port, or the comma-separated list in `PAGE2AI_ALLOWED_PORTS`)
 - `opts.extraBlockedIps` (string[]) — IP addresses or CIDR ranges refused besides the built-in ones below (default: none, or the comma-separated list in `PAGE2AI_EXTRA_BLOCKED_IPS`)
 - `opts.signal` (AbortSignal) — stops the fetch the way the timeout does; `runWithFetchSignal(signal, fn)` makes a signal reach every fetch inside `fn` when code in between does not pass options along

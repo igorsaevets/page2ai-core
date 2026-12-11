@@ -43,7 +43,7 @@
 // KNOWN LIMITATION: no charset detection for non-UTF-8 pages (Windows-1251 docs will
 // mojibake); a later release may add it via `fetch-charset-detection`.
 
-import { Agent, ProxyAgent } from 'undici';
+import { Agent, ProxyAgent, type Dispatcher } from 'undici';
 import { requestSignatureHeaders } from './web-bot-auth.js';
 import {
   assertSafeUrl,
@@ -102,7 +102,8 @@ export interface FetchProtectedOptions extends FetchPolicyOptions {
   timeoutMs?: number;
   maxBytes?: number;
   userAgent?: string;
-  /** The Accept-Language of a page request; default DEFAULT_ACCEPT_LANGUAGE, '' sends none (P2A-116). */
+  /** The Accept-Language of a page request; default DEFAULT_ACCEPT_LANGUAGE, '' sends none (P2A-116; none on the
+   *  wire since 0.5.3, before it Node's fetch put its own `*` there: P2A-104). */
   acceptLanguage?: string;
   acceptContentTypes?: RegExp;
   /** Stops the fetch like its timeout does. Default: the signal of an enclosing runWithFetchSignal(). */
@@ -137,8 +138,10 @@ export interface FetchProtectedResult {
 // The product token stays `page2ai-core` (rules sites wrote for it keep matching); the link names the page that
 // tells a site owner what this fetcher is and how to keep it out (RFC 9309 2.2.1; DECISIONS T338).
 export const DEFAULT_UA = `page2ai-core/${CORE_VERSION} (+https://page2ai.net/fetcher/)`;
-// Firefox's default for an en-US install. With no Accept-Language a site picks the language itself: Google's
-// developer pages answered core in Polish (T334) and in Chinese (T339) (P2A-116).
+// Firefox's default for an en-US install. Before 0.4.32 core set none, and Node's fetch then sends `*`, which
+// Google's developer pages answer with a machine translation into a random language: Polish (T334), Chinese (T339),
+// Thai, Portuguese, German, Hindi (T318) (P2A-116, P2A-104). Measured T384 on three such pages: `*` 3 of 9 answers
+// translated, this value 0 of 9, no header at all 0 of 9.
 export const DEFAULT_ACCEPT_LANGUAGE = 'en-US,en;q=0.5';
 const DEFAULT_TIMEOUT = 15000;
 const DEFAULT_MAX_BYTES = 10 * 1024 * 1024;  // 10 MB
@@ -339,6 +342,29 @@ export const getProxyForUrl = (target: URL): string | null => {
 
   return proxy || null;
 };
+
+// Node's fetch adds `accept-language: *` to a request that sets none (the Fetch standard lets a user agent append
+// one; undici appends `*`). A request meant to carry none - robots.txt, an issuer download, a page with
+// acceptLanguage '' - goes out through dropAcceptLanguage, which takes the header out of what is sent (P2A-104).
+const isAcceptLanguage = (name: unknown): boolean => String(name).toLowerCase() === 'accept-language';
+type DispatchHeaders = Dispatcher.DispatchOptions['headers'];
+export const _withoutAcceptLanguage = (headers: DispatchHeaders): DispatchHeaders => {
+  if (headers == null) return headers;
+  if (Array.isArray(headers) && !Array.isArray(headers[0])) {
+    // The flat form: name, value, name, value ...
+    const flat: string[] = [];
+    for (let i = 0; i + 1 < headers.length; i += 2) if (!isAcceptLanguage(headers[i])) flat.push(headers[i], headers[i + 1]);
+    return flat;
+  }
+  if (typeof (headers as Iterable<unknown>)[Symbol.iterator] === 'function') {
+    return [...(headers as Iterable<[string, string | string[] | undefined]>)].filter(([name]) => !isAcceptLanguage(name));
+  }
+  return Object.fromEntries(
+    Object.entries(headers as Record<string, string | string[] | undefined>).filter(([name]) => !isAcceptLanguage(name)),
+  ) as DispatchHeaders;
+};
+const dropAcceptLanguage: Dispatcher.DispatcherComposeInterceptor = (dispatch) => (opts, handler) =>
+  dispatch({ ...opts, headers: _withoutAcceptLanguage(opts.headers) }, handler);
 
 // `ca`, when given, replaces Node's trust list for this agent: the default list plus fetched intermediates.
 const createPinnedAgent = (
@@ -682,22 +708,24 @@ const fetchProtectedRaw = async (
         return new Agent({ connect: tlsOptions });
       };
       const send = async (profile: TlsProfile, ca?: readonly string[]): Promise<Response> => {
-        const dispatcher = makeDispatcher(profile, ca);
+        const agent = makeDispatcher(profile, ca);
+        // Only a page request with a language names one; every other request goes out with none.
+        const sendsLanguage = mode === 'page' && !!acceptLanguage;
         try {
           return await fetch(currentUrl, {
             signal: controller.signal,
             headers: {
               'user-agent': ua,
               accept: mode === 'robots' ? ROBOTS_ACCEPT : BROWSER_ACCEPT,
-              ...(mode === 'page' && acceptLanguage ? { 'accept-language': acceptLanguage } : {}),
+              ...(sendsLanguage ? { 'accept-language': acceptLanguage } : {}),
               // Web Bot Auth (web-bot-auth.ts): only when a program set a signer; a fresh signature per send.
               ...requestSignatureHeaders(parsed, mode),
             },
             redirect: 'manual',
-            dispatcher,
+            dispatcher: sendsLanguage ? agent : agent.compose(dropAcceptLanguage),
           } as RequestInit);
         } finally {
-          dispatcher.close().catch(() => {});
+          agent.close().catch(() => {});
         }
       };
 
