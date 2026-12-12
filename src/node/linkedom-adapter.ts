@@ -45,11 +45,16 @@ export class LinkedomAdapter implements PageAdapter {
     this.base = LinkedomAdapter.resolveBase(doc, baseUrl);
   }
 
+  // The document base URL as a browser computes it (HTML Standard §4.2.3 "set the frozen base URL"): the first <base>
+  // with an href, parsed against the page's own address; a failure, or a data: or javascript: URL, leaves the page's
+  // address as the base. It is the base for relative URLs only: the page keeps its own address (document.URL against
+  // document.baseURI), and the frontmatter's `source` and the result's `baseUrl` carry that (0.5.4, P2A-105).
   static resolveBase(doc: Document, injected: string): string {
     const baseHref = doc.querySelector('base[href]')?.getAttribute('href');
     if (!baseHref) return injected;
     try {
-      return new URL(baseHref, injected).href;
+      const base = new URL(baseHref, injected);
+      return base.protocol === 'data:' || base.protocol === 'javascript:' ? injected : base.href;
     } catch {
       return injected;
     }

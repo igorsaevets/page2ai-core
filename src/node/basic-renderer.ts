@@ -56,7 +56,11 @@ export const documentTitle = (doc: Document): string =>
   [...doc.querySelectorAll('title')].find((t) => !t.closest('svg'))?.textContent || '';
 
 interface RenderOpts {
+  // The base relative URLs resolve against: the page's <base href> when it names one, else the page's address.
   baseUrl: string;
+  // The page's own address (default: baseUrl): the frontmatter's `source`, and what a link must name to stay on this
+  // page. A <base href> never replaces it (0.5.4, P2A-105).
+  pageUrl?: string;
   includeFrontmatter: boolean;
   includeImages: boolean;
   // Convert content under the `hidden` attribute too (isHiddenEl): the old behaviour, off by default.
@@ -131,7 +135,7 @@ const renderOnce = (
   const { title } = splitSiteSuffix(doc, root, rawTitle);
 
   if (opts.includeFrontmatter) {
-    pushAll(parts, buildFrontmatter(doc, opts.baseUrl, title));
+    pushAll(parts, buildFrontmatter(doc, opts.pageUrl ?? opts.baseUrl, opts.baseUrl, title));
   }
 
   if (title) parts.push(`# ${title}`, '');
@@ -258,8 +262,10 @@ const splitSiteSuffix = (
     : first;
 };
 
+// `source` is the page's own address; the canonical link resolves against the base, as a browser resolves it.
 const buildFrontmatter = (
   doc: Document,
+  pageUrl: string,
   baseUrl: string,
   titleOverride?: string,
 ): string[] => {
@@ -289,7 +295,7 @@ const buildFrontmatter = (
 
   const fm: string[] = ['---'];
   fm.push(`title: ${yq(title)}`);
-  fm.push(`source: ${yq(baseUrl)}`);
+  fm.push(`source: ${yq(pageUrl)}`);
   fm.push(`captured_at: ${yq(new Date().toISOString())}`);
   fm.push(`language: ${yq(lang)}`);
   if (description) fm.push(`description: ${yq(description)}`);
@@ -1310,13 +1316,16 @@ const TOC_NOT_A_TOC = '[role="tab"], [role="tablist"], [aria-controls], [data-to
 const isInPageToc = (nav: Element, opts: RenderOpts): boolean => {
   if (nav.querySelector(TOC_NOT_A_TOC)) return false;
   const doc = nav.ownerDocument as unknown as Document;
+  // A link resolves against the base (a <base href> when the page names one) and stays on this page when it names the
+  // page's own address. 0.5.3 compared it with the base, so under a <base href> elsewhere a link that names the page
+  // itself (not a bare #fragment) did not count as staying on it (P2A-105).
   let page: URL | null = null;
-  try { page = new URL(opts.baseUrl); } catch { page = null; }
+  try { page = new URL(opts.pageUrl ?? opts.baseUrl); } catch { page = null; }
   const samePage = (href: string): string | null => {
     if (href.startsWith('#')) return href.slice(1);
     if (!page) return null;
     let u: URL;
-    try { u = new URL(href, page); } catch { return null; }
+    try { u = new URL(href, opts.baseUrl); } catch { return null; }
     if (u.origin !== page.origin || u.pathname !== page.pathname || u.search !== page.search) return null;
     return u.hash.slice(1);
   };
