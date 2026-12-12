@@ -2,6 +2,23 @@
 
 All notable changes to `@page2ai/core`.
 
+## 0.5.4
+
+- **A page's `<base href>` no longer replaces the page's address** (P2A-105). In a browser a `<base href>` sets only the
+  base that relative URLs resolve against (HTML Standard, «document base URL»); the document keeps its own address
+  (DOM Standard, `document.URL`). Core wrote the `<base href>` as the frontmatter `source` and returned it as
+  `baseUrl`, so a page fetched at its own address named another one, most often the site's home page, and
+  `@page2ai/mcp`, which compares `baseUrl` with the address asked for, reported a redirect that never happened. Now
+  `source` and `baseUrl` are the page's address (`opts.baseUrl`; from `fetchAndConvert`, the address the fetch ended
+  on), and links, images and the canonical link still resolve against the `<base href>`. A `<base href>` that does not
+  parse, or is a `data:` or `javascript:` URL, is ignored, as the standard's «set the frozen base URL» steps say. The
+  test that leaves an in-page table of contents out now compares a link with the page's address, not with the base.
+  Without `opts.baseUrl` the `source` stays `about:blank`, whatever `<base href>` the page names. A caller that
+  resolved relative URLs from the result's `baseUrl` itself now gets the page's address there; the links in the
+  Markdown were and are absolute. Measured on 1,301 saved pages, 236 of them pages agents opened: 89 changed, each in
+  its `source` line only (79 of them from a `<base href>` naming the site root, 15 of those `<base href="/">`), 7 of
+  them among the 236; the other 1,212 came out byte-identical.
+
 ## 0.5.3
 
 - **`acceptLanguage: ''` sends no Accept-Language, as documented** (P2A-104). Node's fetch adds `accept-language: *`

@@ -27,6 +27,8 @@ import { CORE_VERSION } from '../shared/constants.js';
 import type { ProfileName } from '../shared/types.js';
 
 export interface HtmlToMarkdownOptions {
+  // The page's address (default 'about:blank'): the frontmatter's `source` and the result's `baseUrl`. Relative links
+  // resolve against it, or against the page's <base href> when it names one, as a browser does (0.5.4, P2A-105).
   baseUrl?: string;
   profile?: ProfileName | 'auto';
   includeFrontmatter?: boolean;
@@ -39,6 +41,11 @@ export interface HtmlToMarkdownOptions {
 export interface ConversionResult {
   markdown: string;
   title: string;
+  /**
+   * The page's address: the `baseUrl` passed in; from fetchAndConvert, the address the fetch ended on (after any
+   * redirect) unless its `baseUrl` option names another. A <base href> on the page never replaces it (0.5.4, P2A-105:
+   * 0.5.3 and earlier gave the <base href>).
+   */
   baseUrl: string;
   charCount: number;
   extractedAt: string;
@@ -570,6 +577,8 @@ export const htmlToMarkdown = (
   html: string,
   opts: HtmlToMarkdownOptions = {},
 ): ConversionResult => {
+  // The page's own address. A <base href> changes only the base that relative URLs resolve against (the adapter's
+  // baseUrl()); `source` and the result keep this address, as a browser keeps document.URL (P2A-105).
   const injectedBase = opts.baseUrl ?? 'about:blank';
   try {
     const document = revealStreamedSegments(parseDocument(html), html.length);
@@ -578,6 +587,7 @@ export const htmlToMarkdown = (
     const title = documentTitle(document).trim();
     const markdown = renderBasicMarkdown(document, adapter, {
       baseUrl: adapter.baseUrl(),
+      pageUrl: injectedBase,
       includeFrontmatter: opts.includeFrontmatter ?? true,
       includeImages: opts.includeImages ?? true,
       includeHidden: opts.includeHidden ?? false,
@@ -585,7 +595,7 @@ export const htmlToMarkdown = (
     return {
       markdown,
       title,
-      baseUrl: adapter.baseUrl(),
+      baseUrl: injectedBase,
       charCount: markdown.length,
       extractedAt: new Date().toISOString(),
       source: 'html-parse',
