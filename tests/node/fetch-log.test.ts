@@ -16,7 +16,7 @@ vi.mock('node:dns/promises', () => ({
   }),
 }));
 
-import { _resetRobotsCache, _robotsTxtCheck } from '../../src/node/robots-txt.js';
+import { _resetRobotsCache, _robotsTxtCheck, setRobotsUnreachablePolicy } from '../../src/node/robots-txt.js';
 import { DEFAULT_ACCEPT_LANGUAGE, DEFAULT_UA, _resetHostThrottle, fetchProtected } from '../../src/node/fetch-protected.js';
 import {
   fetchLogSinkFromEnv,
@@ -140,6 +140,28 @@ describe('fetch logs, User-Agent, Accept-Language', () => {
     expect(entries[0]).toMatchObject({
       kind: 'failed', status: 503, robots_unread: [{ file: 'https://site.test/robots.txt', reason: 'status 503' }],
     });
+  });
+
+  // T389: under setRobotsUnreachablePolicy('refuse') the page is not requested, and the line is a refusal.
+  it("a page kept out by a robots.txt that could not be read is a refused entry (policy 'refuse')", async () => {
+    setRobotsUnreachablePolicy('refuse');
+    try {
+      stubFetch({ 'https://site.test/robots.txt': () => robots('', 503), 'https://site.test/a': () => page() });
+      await expect(fetchProtected('https://site.test/a')).rejects.toThrow(/could not be read \(status 503\)/);
+      expect(entries).toHaveLength(1);
+      expect(entries[0]).toMatchObject({
+        kind: 'refused', reason: 'robots.txt unreachable', site: 'site.test',
+        robots_unread: [{ file: 'https://site.test/robots.txt', reason: 'status 503' }],
+      });
+      expect(entries[0]).not.toHaveProperty('robots');
+      expect(entries[0]).not.toHaveProperty('status');
+      expect(hostOnlyEntry(entries[0]!)).toMatchObject({
+        kind: 'refused', reason: 'robots.txt unreachable', url: 'site.test', message: 'robots.txt unreachable',
+        robots_unread: [{ file: 'site.test', reason: 'status 503' }],
+      });
+    } finally {
+      setRobotsUnreachablePolicy('request');
+    }
   });
 
   it('a name that does not resolve is a dns failure', async () => {

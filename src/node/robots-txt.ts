@@ -375,6 +375,30 @@ export const robotsStateFor = async (
   return signal ? untilAborted(p, signal) : p;
 };
 
+/**
+ * What a page request does when its site's robots.txt cannot be read (429, 5xx, no answer within 8 s, a network
+ * error) and no copy read in the last 30 days is kept (robotsStateFor):
+ * - `'request'`, the default (0.4.32, the owner's rule, Page2AI T339): the file writes no rule, so the page is
+ *   requested, and the fetch log names the file that was not read (`robots_unread`);
+ * - `'refuse'` (0.5.5): the page is not requested (RobotsTxtError, kind `unreachable`), as RFC 9309 2.3.1.4 asks a
+ *   crawler ("MUST assume complete disallow"). Page2AI's hosted server sets it where it signs its requests
+ *   (Cloudflare's review of its bot submission asked for it, 2026-12-13); a local install keeps the default.
+ * One setting for the process, like setRequestSigner.
+ */
+export type RobotsUnreachablePolicy = 'request' | 'refuse';
+
+let robotsUnreachablePolicy: RobotsUnreachablePolicy = 'request';
+
+export const setRobotsUnreachablePolicy = (next: RobotsUnreachablePolicy): void => {
+  // A value from plain JavaScript or a config file that is neither is an error, never a silent default.
+  if (next !== 'request' && next !== 'refuse') {
+    throw new TypeError(`setRobotsUnreachablePolicy: expected 'request' or 'refuse', got ${String(next)}`);
+  }
+  robotsUnreachablePolicy = next;
+};
+
+export const getRobotsUnreachablePolicy = (): RobotsUnreachablePolicy => robotsUnreachablePolicy;
+
 /** Tests only: the check is on in every build; the test setup turns it off for tests that stub fetch. */
 export const _robotsTxtCheck = { enabled: true };
 

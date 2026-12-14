@@ -74,6 +74,7 @@ import {
   ROBOTS_TTL_MS,
   _robotsTxtCheck,
   evaluateRobots,
+  getRobotsUnreachablePolicy,
   keepApplicableGroups,
   normalizeRobotsPath,
   normalizeRobotsUrlPath,
@@ -228,12 +229,13 @@ export class TlsCertificateError extends FetchProtectionError {
  * Why robots.txt kept a page from being requested; `target` is the refused path and query, `agent` the product
  * token of the group (never the line as written), `readAs` the form of the path the rule matched when it was not
  * the path itself (merged slashes or a decoded %2F), `redirected` true when the refused URL is a redirect hop of
- * the requested one (P2A-119). `unreachable` is no longer raised (0.4.32): a robots.txt that cannot be read writes
- * no rule, so the page is requested.
+ * the requested one (P2A-119). `unreachable` (the robots.txt could not be read, `reason` says how, and no copy of the
+ * last 30 days is kept) is raised only under setRobotsUnreachablePolicy('refuse') (0.5.5); by default such a file
+ * writes no rule, so the page is requested (0.4.32).
  */
 export type RobotsRefusal =
   | { kind: 'disallowed'; robotsUrl: string; target: string; agent: string; rule: RobotsRule; readAs?: string; redirected?: true }
-  | { kind: 'unreachable'; robotsUrl: string; target: string; reason: string }
+  | { kind: 'unreachable'; robotsUrl: string; target: string; reason: string; redirected?: true }
   | {
     kind: 'crawl-delay'; robotsUrl: string; target: string; agent: string; crawlDelaySeconds: number;
     retryAfterMs: number; redirected?: true;
@@ -264,9 +266,14 @@ const describeRobotsRefusal = (r: RobotsRefusal): string => {
       'the page was not requested (RFC 9309)';
   }
   if (r.kind === 'unreachable') {
-    return `robots.txt of ${site} could not be read (${r.reason}), and RFC 9309 reads a robots.txt that cannot be ` +
-      `read as disallowing the whole site, so ${shownPath(r.target)} was not requested; the answer is kept for ` +
-      `${ROBOTS_RETRY_TTL_MS / 60000} minutes`;
+    const unread = `robots.txt of ${site} could not be read (${r.reason}) and no copy read in the last 30 days is ` +
+      'kept, and RFC 9309 reads such a file as disallowing the whole site';
+    const kept = `the answer is kept for ${ROBOTS_RETRY_TTL_MS / 60000} minutes`;
+    if (r.redirected) {
+      return `the requested page redirected to ${site}${shownPath(r.target)}, and ${unread}, so the redirect was not ` +
+        `followed; ${kept}`;
+    }
+    return `${unread}, so ${shownPath(r.target)} was not requested; ${kept}`;
   }
   const s = Math.ceil(r.retryAfterMs / 1000);
   const delay = `asks for ${r.crawlDelaySeconds} s between requests (Crawl-delay, group "User-agent: ${r.agent}"), ` +
@@ -547,12 +554,22 @@ const checkRobotsTxt = async (
   // The robots.txt URI is implicitly allowed (2.2.2), however it is written.
   if (normalizeRobotsUrlPath(path) === '/robots.txt') return { robotsUrl };
   const state = await robotsStateFor(origin, () => loadRobotsTxt(robotsUrl, opts), signal);
-  // Only a rule written in the file keeps a page out (the owner, T339). A file that cannot be read (5xx, 429, no
-  // answer) writes none: the page is requested, and the log says the file was not read. RFC 9309 2.3.1.4 asks a
-  // crawler for complete disallow here; Page2AI fetches one page a person asked for (the fetcher page says so).
-  // The last good copy of the last 30 days still applies (robotsStateFor keeps it as 'rules').
+  // A file that cannot be read (5xx, 429, no answer) and has no good copy of the last 30 days (robotsStateFor keeps
+  // one as 'rules', and it applies above all else). By default only a rule written in the file keeps a page out (the
+  // owner, T339): the page is requested, and the log says the file was not read. Under
+  // setRobotsUnreachablePolicy('refuse') (the signed hosted server, T389) it is not requested: RFC 9309 2.3.1.4,
+  // "complete disallow".
   if (state.kind === 'unreachable') {
     track?.robotsUnread.push({ file: robotsUrl, reason: state.reason });
+    if (getRobotsUnreachablePolicy() === 'refuse') {
+      throw new RobotsTxtError({
+        kind: 'unreachable',
+        robotsUrl,
+        target: path,
+        reason: state.reason,
+        ...(redirected ? { redirected: true as const } : {}),
+      }, rawUrl);
+    }
     return { robotsUrl };
   }
   if (state.kind === 'none') return { robotsUrl };
@@ -1030,8 +1047,20 @@ const logFetchOutcome = (
   if (track.redirects.length > 0) {
     extra.redirects = track.redirects.map((r) => ({ from: logUrl(r.from), status: r.status, to: logUrl(r.to) }));
   }
-  if (e instanceof RobotsTxtError && e.refusal.kind !== 'unreachable') {
+  if (e instanceof RobotsTxtError) {
     const r = e.refusal;
+    if (r.kind === 'unreachable') {
+      // setRobotsUnreachablePolicy('refuse'): no rule refused it, the file that could not be read did.
+      emitFetchLog({
+        ...base,
+        kind: 'refused',
+        reason: 'robots.txt unreachable',
+        message: e.reason,
+        ...extra,
+        robots_unread: track.robotsUnread,
+      });
+      return;
+    }
     emitFetchLog({
       ...base,
       kind: 'refused',

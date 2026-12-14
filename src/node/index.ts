@@ -467,7 +467,16 @@ export {
   type FetchLogSink,
   type JsonlSinkOptions,
 } from './fetch-log.js';
-export { ROBOTS_PRODUCT_TOKENS, evaluateRobots, parseRobotsTxt, type RobotsDecision, type RobotsRule } from './robots-txt.js';
+export {
+  ROBOTS_PRODUCT_TOKENS,
+  evaluateRobots,
+  getRobotsUnreachablePolicy,
+  parseRobotsTxt,
+  setRobotsUnreachablePolicy,
+  type RobotsDecision,
+  type RobotsRule,
+  type RobotsUnreachablePolicy,
+} from './robots-txt.js';
 export {
   WEB_BOT_AUTH_DIRECTORY_MEDIA_TYPE,
   WEB_BOT_AUTH_DIRECTORY_PATH,
