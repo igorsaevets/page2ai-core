@@ -2,6 +2,8 @@
 //
 //   refused.jsonl  a page Page2AI chose not to request because the site's robots.txt says so (a Disallow rule,
 //                  or a Crawl-delay the request could not wait for); the line names the file, group, rule and line.
+//                  Since 0.5.5 also, under setRobotsUnreachablePolicy('refuse'), a page whose site's robots.txt
+//                  could not be read (reason `robots.txt unreachable`, the file and why in `robots_unread`).
 //   failed.jsonl   a page that could not be read for any other reason: the HTTP status and a few headers of the
 //                  answer, the network, DNS or TLS error with its cause chain, a timeout, a size or type limit,
 //                  and every redirect on the way (the full path from the URL asked for to the one that failed).
@@ -34,7 +36,8 @@ export interface FetchLogEntry {
   /** Its host name. */
   site: string;
   /**
-   * refused: `robots.txt Disallow` or `robots.txt Crawl-delay`. failed: the step that failed: `http-status`,
+   * refused: `robots.txt Disallow`, `robots.txt Crawl-delay` or `robots.txt unreachable` (0.5.5, only under
+   * setRobotsUnreachablePolicy('refuse')). failed: the step that failed: `http-status`,
    * `network`, `dns`, `tls`, `timeout`, `redirects`, `content-type`, `too-large`, `blocked-address`, `host-queue`,
    * `no-body`, `bot-wall`, `sign-in-wall`, `markdown-copy`, `ai-document` or `other`.
    */
@@ -65,7 +68,10 @@ export interface FetchLogEntry {
     crawl_delay_s?: number;
     retry_after_s?: number;
   };
-  /** failed: robots.txt files that could not be read; no rule applied and the page was requested. */
+  /**
+   * failed: robots.txt files that could not be read; no rule applied and the page was requested. refused (reason
+   * `robots.txt unreachable`): the file that could not be read, which kept the page from being requested.
+   */
   robots_unread?: { file: string; reason: string }[];
   elapsed_ms: number;
   user_agent: string;

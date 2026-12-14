@@ -15,7 +15,12 @@ vi.mock('node:dns/promises', () => ({
   }),
 }));
 
-import { _resetRobotsCache, _robotsTxtCheck } from '../../src/node/robots-txt.js';
+import {
+  _resetRobotsCache,
+  _robotsTxtCheck,
+  getRobotsUnreachablePolicy,
+  setRobotsUnreachablePolicy,
+} from '../../src/node/robots-txt.js';
 import {
   CRAWL_DELAY_MAX_WAIT_MS,
   FetchProtectionError,
@@ -390,5 +395,121 @@ describe('fetchProtected and robots.txt', () => {
       nowSpy.mockRestore();
     }
     expect(calls.filter((u) => u.endsWith('/robots.txt'))).toHaveLength(2);
+  });
+
+  // T389 (Cloudflare's review of Page2AI's bot submission, 2026-12-13): the hosted server that signs its requests
+  // does not request a page whose site's robots.txt cannot be read, unless a copy read in the last 30 days permits
+  // it (RFC 9309 2.3.1.4). Off by default: the tests above are the default's, and a local install keeps it.
+  describe("setRobotsUnreachablePolicy('refuse')", () => {
+    beforeEach(() => setRobotsUnreachablePolicy('refuse'));
+    afterEach(() => setRobotsUnreachablePolicy('request'));
+
+    it.each([503, 500, 429])('robots.txt answering %i keeps the page from being requested', async (status) => {
+      stubFetch({
+        'https://site.test/robots.txt': () => robots('', status),
+        'https://site.test/a': () => page(),
+      });
+      const err = await fetchProtected('https://site.test/a').catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(RobotsTxtError);
+      expect((err as RobotsTxtError).refusal).toEqual({
+        kind: 'unreachable', robotsUrl: 'https://site.test/robots.txt', target: '/a', reason: `status ${status}`,
+      });
+      expect((err as Error).message).toContain(
+        `robots.txt of https://site.test could not be read (status ${status}) and no copy read in the last 30 days ` +
+          'is kept, and RFC 9309 reads such a file as disallowing the whole site, so /a was not requested; ' +
+          'the answer is kept for 2 minutes',
+      );
+      expect(calls).toEqual(['https://site.test/robots.txt']);
+    });
+
+    it('a robots.txt that gets no answer keeps the page out, and that answer is kept for 2 minutes', async () => {
+      stubFetch({
+        'https://site.test/robots.txt': () => {
+          throw new TypeError('fetch failed', { cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }) });
+        },
+        'https://site.test/a': () => page('a'),
+        'https://site.test/b': () => page('b'),
+      });
+      await expect(fetchProtected('https://site.test/a')).rejects.toMatchObject({
+        refusal: { kind: 'unreachable', reason: 'ECONNREFUSED' },
+      });
+      _resetHostThrottle();
+      await expect(fetchProtected('https://site.test/b')).rejects.toMatchObject({ refusal: { kind: 'unreachable' } });
+      expect(calls).toEqual(['https://site.test/robots.txt']);
+    });
+
+    // A request that runs out of time ends in the abort its timer raises; the stub raises that abort at once.
+    it('a robots.txt request that times out keeps the page out', async () => {
+      stubFetch({
+        'https://site.test/robots.txt': () => {
+          throw new DOMException('This operation was aborted', 'AbortError');
+        },
+        'https://site.test/a': () => page(),
+      });
+      await expect(fetchProtected('https://site.test/a')).rejects.toMatchObject({
+        refusal: { kind: 'unreachable', reason: 'no answer within 8 s' },
+      });
+      expect(calls).toEqual(['https://site.test/robots.txt']);
+    });
+
+    it.each([404, 403, 410])('a robots.txt answering %i still sets no rules: the page is requested', async (status) => {
+      stubFetch({
+        'https://site.test/robots.txt': () => robots('User-agent: *\nDisallow: /\n', status),
+        'https://site.test/a': () => page(),
+      });
+      expect((await fetchProtected('https://site.test/a')).statusCode).toBe(200);
+      expect(calls).toEqual(['https://site.test/robots.txt', 'https://site.test/a']);
+    });
+
+    it('a copy read in the last 30 days permits the page; past 30 days the page is not requested', async () => {
+      let down = false;
+      stubFetch({
+        'https://site.test/robots.txt': () => (down ? robots('', 503) : robots('User-agent: *\nDisallow: /private\n')),
+        'https://site.test/a': () => page(),
+      });
+      await fetchProtected('https://site.test/a');
+      down = true;
+      const realNow = Date.now.bind(Date);
+      let shift = 25 * 3_600_000;
+      const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + shift);
+      try {
+        // A day later the file answers 503: the copy read before decides, both ways.
+        expect((await fetchProtected('https://site.test/a')).statusCode).toBe(200);
+        await expect(fetchProtected('https://site.test/private/x')).rejects.toMatchObject({ refusal: { kind: 'disallowed' } });
+        // 31 days after that read the copy no longer counts, and the file still cannot be read.
+        shift = 31 * 24 * 3_600_000;
+        _resetHostThrottle();
+        await expect(fetchProtected('https://site.test/a')).rejects.toMatchObject({ refusal: { kind: 'unreachable' } });
+      } finally {
+        nowSpy.mockRestore();
+      }
+      expect(calls.filter((u) => u === 'https://site.test/a')).toHaveLength(2);
+    });
+
+    it('a redirect to a site whose robots.txt cannot be read is not followed, and the refusal says so', async () => {
+      stubFetch({
+        'https://site.test/robots.txt': () => robots('User-agent: *\nDisallow:\n'),
+        'https://site.test/go': () => new Response(null, { status: 301, headers: { location: 'https://other.test/landing' } }),
+        'https://other.test/robots.txt': () => robots('', 502),
+      });
+      const err = await fetchProtected('https://site.test/go').catch((e: unknown) => e);
+      expect((err as RobotsTxtError).refusal).toEqual({
+        kind: 'unreachable', robotsUrl: 'https://other.test/robots.txt', target: '/landing', reason: 'status 502',
+        redirected: true,
+      });
+      expect((err as Error).message).toContain(
+        'the requested page redirected to https://other.test/landing, and robots.txt of https://other.test could not ' +
+          'be read (status 502)',
+      );
+      expect((err as Error).message).toContain('so the redirect was not followed');
+      expect(calls).toEqual(['https://site.test/robots.txt', 'https://site.test/go', 'https://other.test/robots.txt']);
+    });
+  });
+
+  it("the policy is 'request' unless set, and only 'request' or 'refuse' is taken", () => {
+    expect(getRobotsUnreachablePolicy()).toBe('request');
+    expect(() => setRobotsUnreachablePolicy('strict' as never)).toThrow(TypeError);
+    expect(() => setRobotsUnreachablePolicy(true as never)).toThrow(/expected 'request' or 'refuse'/);
+    expect(getRobotsUnreachablePolicy()).toBe('request');
   });
 });

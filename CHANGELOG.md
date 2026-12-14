@@ -2,6 +2,25 @@
 
 All notable changes to `@page2ai/core`.
 
+## 0.5.5
+
+- **New, off by default: `setRobotsUnreachablePolicy('refuse')`, a page whose site's robots.txt cannot be read is not
+  requested.** A robots.txt that answers 429 or 5xx, gives no answer within 8 s or cannot be reached (a network error)
+  has written no rule since 0.4.32: the page is requested, and the fetch log names the file that was not read
+  (`robots_unread`). That stays the default. A process that calls `setRobotsUnreachablePolicy('refuse')` does not
+  request such a page, as RFC 9309 (2.3.1.4) asks of a crawler («MUST assume complete disallow»): `fetchProtected`, and
+  so `fetchAndConvert`, throws a `RobotsTxtError` whose `refusal` is `{ kind: 'unreachable', robotsUrl, target,
+  reason }`; when a redirect led there, `redirected: true`, and the redirect is not followed. A copy of the file read in
+  the last 30 days that core still holds in memory decides instead, both ways; a 4xx other than 429 still means no
+  rules; the answer is kept for 2 minutes, as for every file that cannot be read. The fetch log writes the refusal to
+  `refused.jsonl` with reason `robots.txt unreachable` and the file in `robots_unread`. `getRobotsUnreachablePolicy()`
+  reads the setting; any value other than `'request'` or `'refuse'` throws a `TypeError`. Page2AI's hosted server turns
+  it on where it signs its requests (Cloudflare's review of its signed-agent submission asked for it); a local install
+  keeps the default. Measured on 300 pages AI agents opened, one per site, read from a home connection with the
+  default: 5 robots.txt files could not be read (three 429, one reset connection, one timeout), and all 5 pages failed
+  anyway (three answered 429 themselves, two ended in a network error); of the 229 pages that were read, none had a robots.txt
+  that could not be read, so `'refuse'` would have kept none of them out.
+
 ## 0.5.4
 
 - **A page's `<base href>` no longer replaces the page's address** (P2A-105). In a browser a `<base href>` sets only the

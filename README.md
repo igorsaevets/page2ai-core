@@ -115,11 +115,13 @@ opens and does not read robots.txt. For site owners, what the fetcher sends and 
   draft's `Content-Usage:`) is not an access rule (draft-ietf-aipref-attach-05, section 3.1: «Acquisition relies on
   Allow/Disallow rules; usage preference relies on Content-Usage rules») and does not stop the request; neither does
   a group for another product (`GPTBot`, `CCBot`, `Google-Extended`...). Page2AI does not read these lines today.
-- **Statuses.** 2xx: the rules apply. 4xx: no rules. Since 0.4.32, 5xx, 429, a timeout or a network error also mean
-  no rules, so the page is requested (asked again after 2 minutes), unless a copy read in the last 30 days is still in
-  memory: a file that cannot be read writes no rule. RFC 9309 (2.3.1.4) asks a crawler to read such a file as
-  complete disallow; Page2AI fetches the one page a person asked for, and 0.4.31 followed the RFC here. More than 5
-  redirects: no rules.
+- **Statuses.** 2xx: the rules apply. 4xx other than 429: no rules. 5xx, 429, a timeout or a network error: the file
+  cannot be read (it is asked for again after 2 minutes), and a copy read in the last 30 days, while it is still in
+  memory, decides instead. With no such copy, by default (since 0.4.32) the file writes no rule and the page is
+  requested: RFC 9309 (2.3.1.4) asks a crawler to read such a file as complete disallow, and Page2AI fetches the one
+  page a person asked for. `setRobotsUnreachablePolicy('refuse')` (0.5.5) follows the RFC instead: the page is not
+  requested. It is one setting for the process; Page2AI's hosted server turns it on where it signs its requests, and
+  `getRobotsUnreachablePolicy()` reads it. More than 5 redirects: no rules.
 - **Caching.** 24 hours per origin, or the file's `Cache-Control: max-age` between one minute and 24 hours.
 - **Crawl-delay.** Requests to one host are spaced by the larger of one second and its Crawl-delay, at the first
   request and at every redirect hop whose robots.txt sets one. Page2AI waits at most 10 seconds; a longer wait is
@@ -128,18 +130,20 @@ opens and does not read robots.txt. For site owners, what the fetcher sends and 
   two-word line without its colon, Google's misspellings); paths follow the RFC: a percent-encoded unreserved
   character is decoded before matching (Google's library does not), and `/index.html` is not read as `/` (a
   Google-only rule).
-- A refusal is a `RobotsTxtError` (`refusal.kind`: `disallowed` or `crawl-delay`; `unreachable` is no longer raised
-  since 0.4.32) whose message names the rule and its line; the page itself is not requested. When the refused
-  address is one the requested page redirected to (often a bot wall on another host), the message starts «the
-  requested page redirected to <address>, and robots.txt of <site> disallows that path» and `refusal.redirected` is
-  `true` (0.4.32, P2A-119).
+- A refusal is a `RobotsTxtError` (`refusal.kind`: `disallowed` or `crawl-delay`; `unreachable`, with the file and
+  why it could not be read, only under `setRobotsUnreachablePolicy('refuse')`) whose message names the rule and its
+  line; the page itself is not requested. When the refused address is one the requested page redirected to (often a
+  bot wall on another host), the message starts «the requested page redirected to <address>, and robots.txt of <site>
+  ...», the redirect is not followed, and `refusal.redirected` is `true` (0.4.32, P2A-119).
 
 ## Logs of pages not read
 
 Since 0.4.32, `fetchProtected` (and `fetchAndConvert`) can write two logs, one JSON object per line, appended:
 
 - `refused.jsonl` — pages not requested because robots.txt says so: time, the URL asked for, the robots.txt file,
-  group, rule and line (or the Crawl-delay), every redirect on the way and the refused URL.
+  group, rule and line (or the Crawl-delay), every redirect on the way and the refused URL. Under
+  `setRobotsUnreachablePolicy('refuse')` (0.5.5) also pages whose site's robots.txt could not be read: reason
+  `robots.txt unreachable`, the file and why in `robots_unread`.
 - `failed.jsonl` — pages that could not be read for any other reason: time, URL, the step that failed (`http-status`,
   `network`, `dns`, `tls`, `timeout`, `redirects`, `content-type`, `too-large`, `blocked-address`, `host-queue`,
   `no-body`, `other`), the HTTP status and a few headers of the answer (`server`, `cf-mitigated`, `retry-after`...),
