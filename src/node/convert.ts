@@ -33,8 +33,8 @@ export interface HtmlToMarkdownOptions {
   profile?: ProfileName | 'auto';
   includeFrontmatter?: boolean;
   includeImages?: boolean;
-  // Also convert content under the HTML `hidden` attribute and inside a `<dialog>` without `open`, which a browser
-  // does not show (default: false).
+  // Also convert content under the HTML `hidden` attribute, inside a `<dialog>` without `open`, which a browser does not
+  // show, and inside the popup layers a page opens on a click (role="dialog" or "alertdialog", P2A-113) (default: false).
   includeHidden?: boolean;
 }
 

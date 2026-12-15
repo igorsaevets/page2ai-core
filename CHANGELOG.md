@@ -2,6 +2,24 @@
 
 All notable changes to `@page2ai/core`.
 
+## 0.5.8
+
+- **Popup windows that a page keeps hidden until a click are left out (P2A-113).** Pages keep their popups in the HTML
+  and show one with their own stylesheet when a reader clicks: a WordPress popup plugin's
+  `<div role="dialog" aria-modal="false">`, a Bootstrap modal, an image lightbox, a login or newsletter form, a cookie
+  banner. Core reads no external CSS, so it printed all of them into the Markdown: one page printed 17 profile popups,
+  70 % of its words, below its article, and their words also pulled the content root away from the article. Now an
+  element other than `<dialog>` whose role is `dialog` or `alertdialog` is left out of the Markdown and of the
+  content-root measure, like a closed `<dialog>`. It stays in when it is `aria-hidden` itself (the aria-hidden handling
+  decides it, as before), when its own style attribute displays it (the page has it open), when it holds a `<main>`, or
+  when the page has under 200 characters of its own text outside such windows: an HTML fragment of one dialog, or a page
+  whose open modal hides the rest with `aria-hidden` or `inert`. `includeHidden: true` prints them, as it prints other
+  hidden content. On 1,344 saved pages 17 changed: lightbox copies of article images, login, subscription and trial
+  forms, cookie panels, a loan calculator and a returns popover left out, and on two pages the content root moved to the
+  article; the 12 labelled pages among them lost none of their main-text strings, and no page gained a line. Known limit:
+  HTML saved from a tab with a modal open loses that modal when the page neither hides the rest nor shows the modal by
+  its style attribute, as in Mozilla Readability, which drops these roles too.
+
 ## 0.5.7
 
 - **Words on both sides of a line break that the page draws with CSS no longer glue (P2A-112).** Some sites break a line

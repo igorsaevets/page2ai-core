@@ -66,6 +66,8 @@ interface RenderOpts {
   includeImages: boolean;
   // Convert content under the `hidden` attribute too (isHiddenEl): the old behaviour, off by default.
   includeHidden?: boolean;
+  // Leave out popup layers (isPopupLayer, P2A-113): set by renderOnce when the page has text of its own outside them.
+  popupLayers?: boolean;
   // Rendering the text of a link: its text nodes escape `[`, `]` and `\`.
   inLink?: boolean;
   // Table cells: two adjacent elements get no space of ours (renderInlineNodes), as cells never had one. The space
@@ -124,6 +126,7 @@ const renderOnce = (
   resetButtonCaches();
   const parts: string[] = [];
 
+  if (!opts.includeHidden && leavePopupLayersOut(doc)) opts = { ...opts, popupLayers: true };
   const root = pickContentRoot(doc, opts);
   if (root && (root.tagName === 'BODY' || root.tagName === 'HTML')) {
     const pageChrome = planPageChrome(root, opts);
@@ -356,10 +359,10 @@ const CHROME_TAGS = new Set([
   'TEMPLATE', 'SVG', 'CANVAS',
 ]);
 
-// Length of the text a reader would call content: chrome and hidden subtrees excluded.
+// Length of the text a reader would call content: chrome and hidden subtrees excluded, and popup layers when `popups`.
 // Deliberately counts characters and not nodes - a nav with 60 one-word links outnumbers an
 // article's paragraphs, so a node count ranks the navigation above the prose.
-const contentTextLength = (el: Element): number => {
+const contentTextLength = (el: Element, popups = false): number => {
   let n = 0;
   const walk = (node: Node): void => {
     if (node.nodeType === 3 /* TEXT_NODE */) {
@@ -370,7 +373,7 @@ const contentTextLength = (el: Element): number => {
     const e = node as Element;
     if (CHROME_TAGS.has(e.tagName)) return;
     if ((e.getAttribute('aria-hidden') || '').toLowerCase() === 'true') return;
-    if (e.hasAttribute('hidden') || isClosedDialog(e)) return;
+    if (e.hasAttribute('hidden') || isClosedDialog(e) || (popups && isPopupLayer(e))) return;
     for (const c of e.childNodes) walk(c);
   };
   walk(el);
@@ -442,7 +445,7 @@ const pickContentRoot = (doc: Document, opts: RenderOpts): Element | null => {
   // An <article> under a hidden ancestor is not a candidate: as the root it would print what the browser hides.
   const articles = Array.from(container.querySelectorAll('article'))
     .filter((a) => !hiddenUpTo(a as unknown as Element, container, opts))
-    .map((a) => ({ el: a as unknown as Element, n: contentTextLength(a as unknown as Element) }))
+    .map((a) => ({ el: a as unknown as Element, n: contentTextLength(a as unknown as Element, !!opts.popupLayers) }))
     .sort((x, y) => y.n - x.n);
 
   if (articles.length) {
@@ -461,7 +464,7 @@ const pickContentRoot = (doc: Document, opts: RenderOpts): Element | null => {
     // the whole page, reproducing the original defect on the layout family that motivated the
     // fix. A body-relative ratio is a weaker signal than a <main>-relative one, but a weak
     // signal beats a known-bad default.
-    const containerLen = contentTextLength(container);
+    const containerLen = contentTextLength(container, !!opts.popupLayers);
     const runnerUp = articles[1]?.n ?? 0;
     const dominatesContainer = containerLen > 0 && best.n / containerLen >= ARTICLE_DOMINANCE;
     const dwarfsSiblings = runnerUp > 0 && best.n / runnerUp >= ARTICLE_DWARFS_SIBLINGS;
@@ -1521,6 +1524,67 @@ const isStyleHidden = (el: Element): boolean => STYLE_HIDDEN_RE.test(el.getAttri
 // (no CSSOM): none of the 30 did.
 export const isClosedDialog = (el: Element): boolean => el.tagName.toUpperCase() === 'DIALOG' && !el.hasAttribute('open');
 
+// A popup layer (P2A-113, T397): an element other than <dialog> whose role is "dialog" or "alertdialog" (the first token
+// of the attribute, as a browser reads it). WAI-ARIA defines a dialog as a window set apart from the page's primary
+// content, and pages keep such windows in their HTML until a reader opens one: WordPress Popup Maker's
+// `<div role="dialog" aria-modal="false" class="pum pum-overlay">` (a staff bio shown on a click by the plugin's own
+// stylesheet), Bootstrap's `.modal`, a store's return-policy popover, a cookie banner. Core reads no external CSS, so the
+// role is the sign, as in Mozilla Readability (UNLIKELY_ROLES) and Defuddle (its exact selectors). A layer is left out
+// whole, like a closed <dialog>, with exceptions that keep what may be the page:
+// - it is aria-hidden itself: the page marked it, and the renderer's aria-hidden handling decides it as before (a trends
+//   table's search-term tooltips are such dialogs, and the cell printed their text where its chip buttons are controls);
+// - its own style attribute displays it (`display: block`): the page has it open (HTML copied from a browser tab);
+// - it holds a <main> or role="main": the page lives in it;
+// - the page has under POPUP_LAYER_MIN_OUTSIDE_CHARS characters of content text outside its layers (leavePopupLayersOut):
+//   an HTML fragment of one dialog, a page that is its modal. A layer is often most of a page's words (17 bios were 70 %
+//   of the page P2A-113 was found on), so the guard is a floor, not a share.
+// Measured before the change on 1,344 saved pages (D:/AI_Scratch/web-to-md/t397-work/census_t397.mjs): 351 such layers on
+// 176 pages, 213 of them already hidden by their markup (`hidden`, inline display:none, aria-hidden); 0.5.7 printed 39
+// layers on 14 pages, none holding a <main> or <article>, and Chrome's text of the pages that have one showed none of the
+// 17 it covers. With the rule (ab_popup_t397.mjs there): 17 pages changed, and the 12 labelled evaluation pages among them
+// lost none of their main-text strings. Known limit: HTML saved from a tab with a modal open loses that modal when the
+// page neither hides the rest (aria-hidden, inert) nor shows the modal by its style attribute, as in Readability.
+const POPUP_ROLE_TOKENS = new Set(['dialog', 'alertdialog']);
+// <dialog> has its own open state (isClosedDialog); <body> and <html> are the page, whatever role they carry.
+const NOT_POPUP_LAYER_TAGS = new Set(['DIALOG', 'BODY', 'HTML']);
+const SHOWN_BY_STYLE_RE = /(?:^|;)\s*display\s*:\s*(?!none\b)[a-z]/i;
+export const isPopupLayer = (el: Element): boolean => {
+  if (NOT_POPUP_LAYER_TAGS.has(el.tagName.toUpperCase())) return false;
+  const role = (el.getAttribute('role') || '').trim().toLowerCase().split(/\s+/)[0];
+  if (!POPUP_ROLE_TOKENS.has(role)) return false;
+  if (isAriaHidden(el)) return false;
+  if (SHOWN_BY_STYLE_RE.test(el.getAttribute('style') || '')) return false;
+  return !el.querySelector('main, [role="main"]');
+};
+const POPUP_LAYER_MIN_OUTSIDE_CHARS = 200;
+// Whether the page has a popup layer and POPUP_LAYER_MIN_OUTSIDE_CHARS characters of its own text outside its layers
+// (white space not counted; read only until it has them). What contentTextLength leaves out does not count: chrome tags,
+// `hidden`, aria-hidden and `inert` (a page with an open modal often marks everything else so), a closed <dialog>, and an
+// inline display:none. Without the floor the page would print nothing, or only its menus.
+const leavePopupLayersOut = (doc: Document): boolean => {
+  const body = (doc.body || doc.documentElement) as unknown as Element | null;
+  if (!body) return false;
+  let any = false;
+  for (const e of body.querySelectorAll('[role]') as unknown as Iterable<Element>) {
+    if (isPopupLayer(e)) { any = true; break; }
+  }
+  if (!any) return false;
+  let n = 0;
+  const walk = (node: Node): boolean => {
+    if (node.nodeType === 3 /* TEXT_NODE */) {
+      n += (node.textContent || '').replace(/\s+/g, '').length;
+      return n >= POPUP_LAYER_MIN_OUTSIDE_CHARS;
+    }
+    if (node.nodeType !== 1 /* ELEMENT_NODE */) return false;
+    const e = node as Element;
+    if (SKIP_TAGS.has(e.tagName) || CHROME_TAGS.has(e.tagName) || isAriaHidden(e) || e.hasAttribute('hidden') ||
+      e.hasAttribute('inert') || isClosedDialog(e) || isStyleHidden(e) || isPopupLayer(e)) return false;
+    for (const c of e.childNodes) if (walk(c)) return true;
+    return false;
+  };
+  return walk(body);
+};
+
 // data: image URIs above this size are dropped: a real inline icon is a few KB; anything larger
 // is either a smuggled payload or a tracking pixel that costs tokens for no content.
 const DATA_URI_MAX_BYTES = 65_536;
@@ -1528,7 +1592,7 @@ const DATA_URI_MAX_BYTES = 65_536;
 type HiddenKind = 'shown' | 'hidden' | 'code';
 const hiddenKind = (el: Element, opts: RenderOpts): HiddenKind => {
   if (opts.includeHidden) return 'shown';
-  if (isStyleHidden(el) || isClosedDialog(el)) return 'hidden';
+  if (isStyleHidden(el) || isClosedDialog(el) || (opts.popupLayers && isPopupLayer(el))) return 'hidden';
   if (!el.hasAttribute('hidden')) return 'shown';
   if ((el.getAttribute('hidden') || '').trim().toLowerCase() === 'until-found') return 'shown';
   // A tab panel is a block: all 27 on the corpus are <div>s, and `<a><span hidden role="tabpanel">` printed its text
@@ -1542,6 +1606,9 @@ const isHiddenEl = (el: Element, opts: RenderOpts): boolean => hiddenKind(el, op
 // Under the attribute at all, the kept kinds included. Code, a link's name, a tab's label and the page's <main> must not
 // come from a hidden element of any kind (T124 panel: `<a><span hidden role="tabpanel">x</span></a>` was named x, and a
 // <main> inside a hidden tab panel became the root and dropped the visible <main>).
+// A popup layer (isPopupLayer) is not one here: it is left out of the output (hiddenKind) and of the root's measure, but
+// where a button or a label is judged its words count as they did before. A table of search-term chips whose tooltips are
+// dialogs lost its chips as controls when they did not (T397 A/B, a live trends page).
 const underHiddenAttr = (el: Element, opts: RenderOpts): boolean =>
   !opts.includeHidden && (el.hasAttribute('hidden') || isClosedDialog(el));
 
