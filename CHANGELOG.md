@@ -2,6 +2,20 @@
 
 All notable changes to `@page2ai/core`.
 
+## 0.5.7
+
+- **Words on both sides of a line break that the page draws with CSS no longer glue (P2A-112).** Some sites break a line
+  with an empty inline element that their own `<style>` displays as a block (`<span class="br"></span>` with
+  `.br{display:block}`) instead of a `<br>`. Core saw an empty inline span and joined the text around it, so a bold
+  subheading ran into its paragraph («…the text.A subheadingThe next paragraph…») and every paragraph boundary of such a
+  page glued. Now an empty inline element that the page's top-level single-class `<style>` rules, or its own style
+  attribute, display as a block (block, flex, grid, table, list-item, flow-root) breaks the line like a `<br>`, and only
+  where the text on both sides would otherwise touch. Not read: rules inside `@media`, `@supports` or `@layer`, compound
+  and descendant selectors, styles in `<template>` or `<noscript>` or with a media query, absolutely positioned or
+  floated boxes; a class name alone is never taken as evidence. On 1,344 saved pages one changed, the page the bug came
+  from: 8 line breaks where words had glued, nothing else; the labelled main-text and boilerplate strings found are
+  unchanged.
+
 ## 0.5.6
 
 - **A page title keeps its second half when the page itself shows that half (P2A-111).** The site-name strip took
