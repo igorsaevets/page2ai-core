@@ -12,6 +12,7 @@ import type { PageAdapter } from '../shared/page-adapter.js';
 import { CORE_VERSION } from '../shared/constants.js';
 import { absUrl, chooseCodeFence, cleanInline, escapeMd, isSafeHref, longestRun } from '../shared/utils.js';
 import { endsWithLetteredColon, InlineText, lineBreakRunsToSpace } from './linear-text.js';
+import { displaysAsBlock } from './page-css.js';
 import { yamlString as yq } from './yaml-scalar.js';
 
 // HEAD/TITLE: the root can be documentElement (see usableBody). The form widgets and embeds hold
@@ -1804,6 +1805,24 @@ const wrapInline = (inner: string, wrap: (core: string) => string): string => {
   return (/^\s/.test(inner) ? ' ' : '') + wrap(core) + (/\s$/.test(inner) ? ' ' : '');
 };
 
+// An empty inline element that the page's own CSS displays as a block breaks the line in a browser, as a <br> does
+// (P2A-112): a news site separates paragraphs, and each bold subheading from its paragraph, with
+// `<span class="... br"></span>` and `.br{display:block}` in its <style>, and the words on both sides glued
+// («…the text.A subheadingThe next paragraph…»). The run writes a line break there only where the text on both sides would
+// otherwise touch; next to white space or at the edge of the run it adds nothing, so a page whose text is already
+// apart keeps its output. What counts as the page's CSS is in page-css.ts: its <style> rules for a single class and
+// the element's style attribute, never a guess from the class name (on another page `br` named a Brazil flag).
+// A link and a code span keep their own branches: an empty link can still print a label, a code span its spaces.
+const CSS_BREAK_TAGS = new Set([
+  ...[...INLINE_TAGS].filter((t) => t !== 'CODE' && t !== 'A'),
+  'LABEL', 'FONT', 'BDI', 'BDO', 'DATA', 'OUTPUT', 'BIG', 'TT', 'STRIKE', 'ACRONYM', 'NOBR',
+]);
+const isCssLineBreak = (el: Element): boolean =>
+  (CSS_BREAK_TAGS.has(el.tagName) || el.tagName.includes('-')) &&
+  !el.firstElementChild && !(el.textContent || '').trim() &&
+  (el.hasAttribute('class') || el.hasAttribute('style')) &&
+  displaysAsBlock(el);
+
 // Inline parts are concatenated with the source's own whitespace, never a separator of ours.
 // linkedom splits text at EVERY character reference - `account&#39;s` arrives as the text nodes
 // "account", "'", "s", and `caf&eacute;` as "caf", "é" - so the old `parts.join(' ')` broke each
@@ -1825,8 +1844,14 @@ const renderInlineNodes = (nodes: Node[], opts: RenderOpts, excludeEls?: Element
   let afterElement = false;
   let lastVisible = '';
   let punctEdge = false;
+  // An empty element the page's CSS displays as a block was met since the last part (isCssLineBreak).
+  let cssBreak = false;
   const add = (part: string, fromElement: boolean, visible = part, leadPunct = false): void => {
     if (!part) return;
+    if (cssBreak) {
+      cssBreak = false;
+      if (!s.isEmpty && !s.endsWithSpace() && !/^\s/.test(part)) add('\n', false);
+    }
     if (!s.isEmpty && !s.endsWithSpace() && !/^\s/.test(part)) {
       if (fromElement && afterElement && ((!opts.tight && wordsTouch(lastVisible, visible)) || (s.endsWithStar() && part.startsWith('*')))) {
         s.append(' ');
@@ -1872,6 +1897,7 @@ const renderInlineNodes = (nodes: Node[], opts: RenderOpts, excludeEls?: Element
       continue;
     }
     if (tag === 'BR') { add('\n', false); continue; }
+    if (isCssLineBreak(c)) { cssBreak = true; continue; }
     if (tag === 'PRE') {
       // A <pre> in inline position, which is in a table cell or a link: its lines stay lines (codeLines).
       const code = codeLines(codeText(c, opts).replace(/\r/g, '').split('\n'));
