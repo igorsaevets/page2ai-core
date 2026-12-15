@@ -192,26 +192,45 @@ const TITLE_SEPARATORS = [' - ', ' | ', ' — ', ' – ', ' · ', ' :: '];
 const squeezeText = (s: string): string =>
   s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').replace(/\s+/g, ' ').trim();
 
-// Does `needle` occur in the document text OUTSIDE the chosen content root?
-const chromeContainsText = (doc: Document, root: Element | null, needle: string): boolean => {
+// Does `needle` occur in the document text OUTSIDE the chosen content root? An element whose whole text is `wholeSq`
+// (the squeezed title being split) does not count: a book-like site lists every page's WHOLE title in its page tree or
+// breadcrumb, and that copy is the page's own name, not evidence that the title's dash half is a site name (P2A-111).
+// Only a whole element is a copy: text that runs across elements (a breadcrumb's last item, then the site name in the
+// next element) is not one - cutting such a run out took bibliothek2null.de's only standalone brand (T393 A/B).
+const chromeContainsText = (doc: Document, root: Element | null, needle: string, wholeSq = ''): boolean => {
   const target = squeezeText(needle);
   if (!target) return false;
-  let acc = '';
-  const walk = (node: Node): void => {
-    if (node === (root as unknown as Node)) return;
-    if (node.nodeType === 3 /* TEXT_NODE */) {
-      acc += ' ' + (node.textContent || '');
-      return;
-    }
-    if (node.nodeType !== 1 /* ELEMENT_NODE */) return;
+  const skipCopies = !!wholeSq && wholeSq !== target;
+  // A copy is at most a few times longer than the title (punctuation the squeeze drops): longer text is never squeezed.
+  const maxLen = wholeSq.length * 4 + 40;
+  const walk = (node: Node): string => {
+    if (node === (root as unknown as Node)) return '';
+    if (node.nodeType === 3 /* TEXT_NODE */) return ' ' + (node.textContent || '');
+    if (node.nodeType !== 1 /* ELEMENT_NODE */) return '';
     const tag = (node as Element).tagName;
-    if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') return;
-    for (const c of node.childNodes) walk(c);
+    if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') return '';
+    let text = '';
+    for (const c of node.childNodes) text += walk(c);
+    if (!skipCopies || text.length > maxLen || squeezeText(text) !== wholeSq) return text;
+    // The page's <title> is not taken for a copy. Where linkedom leaves <head> under the walked <body>, its text was the
+    // only evidence for the brand strip on alibabacloud.com, bibliothek2null.de and rutgers.edu (T393 A/B): dropping it
+    // kept their brands, so this rule leaves that (circular) evidence as it was (BACKLOG BL-83).
+    return tag === 'TITLE' || (node as Element).querySelector('title') ? text : '';
   };
   const top = (doc.body as unknown as Node) || (doc.documentElement as unknown as Node);
   if (!top) return false;
-  walk(top);
-  return squeezeText(acc).includes(target);
+  return squeezeText(walk(top)).includes(target);
+};
+
+// An h1 the reader sees, so the page states its name with it. A screen-reader copy of <title>, brand included
+// (umweltbundesamt.de's `<h1 class="visuallyhidden">`, T393 A/B), is not that statement.
+const isShownH1 = (h: Element): boolean => {
+  for (let e: Element | null = h; e; e = e.parentElement) {
+    if (e.hasAttribute('hidden') || isAriaHidden(e)) return false;
+    if (VISUALLY_HIDDEN_CLASS_RE.test(e.getAttribute('class') || '')) return false;
+    if (/(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)/i.test(e.getAttribute('style') || '')) return false;
+  }
+  return true;
 };
 
 const splitOnce = (
@@ -219,7 +238,12 @@ const splitOnce = (
   root: Element | null,
   ogSiteSq: string,
   t: string,
+  ownH1s: ReadonlySet<string>,
 ): { title: string; siteName: string } => {
+  // A title the page prints whole as an h1 is the page's name as the page states it, brand or dash half included:
+  // cutting it printed the cut title above that h1 (P2A-111).
+  const tSq = squeezeText(t);
+  if (ownH1s.has(tSq)) return { title: t, siteName: '' };
   let cut = -1;
   let sepLen = 0;
   for (const sep of TITLE_SEPARATORS) {
@@ -237,7 +261,7 @@ const splitOnce = (
   const suffix = t.slice(cut + sepLen).trim();
   if (!prefix || suffix.length < 3 || suffix.length > 80) return { title: t, siteName: '' };
   const isSite =
-    (ogSiteSq && squeezeText(suffix) === ogSiteSq) || chromeContainsText(doc, root, suffix);
+    (ogSiteSq && squeezeText(suffix) === ogSiteSq) || chromeContainsText(doc, root, suffix, tSq);
   return isSite ? { title: prefix, siteName: suffix } : { title: t, siteName: '' };
 };
 
@@ -251,12 +275,17 @@ const splitSiteSuffix = (
   const ogSiteSq = squeezeText(
     cleanInline(doc.querySelector('meta[property="og:site_name"]')?.getAttribute('content') || ''),
   );
+  const ownH1s = new Set<string>();
+  for (const h of Array.from(doc.querySelectorAll('h1')).slice(0, 20)) {
+    const s = isShownH1(h) ? squeezeText(cleanInline(h.textContent || '')) : '';
+    if (s) ownH1s.add(s);
+  }
   // Up to two evidence-gated strips: "Gemini thinking | Gemini API | Google AI for Developers"
   // carries TWO chrome segments, and one pass leaves the middle one behind (reviewer-raised).
   // Each strip requires its own evidence, so a legitimate "A - B - C" title loses nothing.
-  const first = splitOnce(doc, root, ogSiteSq, t);
+  const first = splitOnce(doc, root, ogSiteSq, t, ownH1s);
   if (!first.siteName) return first;
-  const second = splitOnce(doc, root, ogSiteSq, first.title);
+  const second = splitOnce(doc, root, ogSiteSq, first.title, ownH1s);
   return second.siteName
     ? { title: second.title, siteName: `${second.siteName} ${first.siteName}`.trim() }
     : first;

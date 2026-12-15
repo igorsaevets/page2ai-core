@@ -2,6 +2,18 @@
 
 All notable changes to `@page2ai/core`.
 
+## 0.5.6
+
+- **A page title keeps its second half when the page itself shows that half (P2A-111).** The site-name strip took
+  « - X» off a title when X also stood outside the page's content, and a page tree or breadcrumb that lists the page
+  under its WHOLE title (a book-like manual, a blog's recent posts) was that twin: «Chapter 2 - Data
+  Structures» became «Chapter 2», and the page's own h1 was printed below it as a second H1. Now a title is not cut when a
+  shown h1 of the page states it whole, and an element whose whole text is the title being cut is not evidence. A
+  screen-reader copy of the title (a visually hidden h1) and text that only runs across elements (a breadcrumb item, then
+  the site name) do not count as such statements, so a site name is still stripped there. On 1,196 pages (a production
+  sample and trafilatura's labelled set) 18 titles changed: 16 keep their subtitle (11 of them lose the extra H1), 2 now
+  match the heading the page shows; the labelled main-text and boilerplate strings found are unchanged.
+
 ## 0.5.5
 
 - **New, off by default: `setRobotsUnreachablePolicy('refuse')`, a page whose site's robots.txt cannot be read is not

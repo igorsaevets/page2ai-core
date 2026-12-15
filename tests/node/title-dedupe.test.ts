@@ -76,3 +76,78 @@ describe('htmlToMarkdown — duplicate title heading (#9)', () => {
     expect(h1Lines(markdown)).toEqual(['# Getting Started']);
   });
 });
+
+// P2A-111: book-like sites list every page's WHOLE title in a page tree or breadcrumb. The second strip took the
+// tree's copy of the title for evidence that « - Data Structures» is a site name, cut the title to «Chapter 2»
+// and printed that above the page's own h1.
+describe('htmlToMarkdown — a title its page tree repeats keeps its dash half (P2A-111)', () => {
+  const h1Lines = (md: string): string[] => md.split('\n').filter((l) => /^# /.test(l));
+  const tree =
+    '<nav><ul><li><a href="/c1">Chapter 1 - Purpose and Background</a></li>' +
+    '<li><a href="/c2">Chapter 2 - Data Structures</a></li></ul></nav>';
+  const page = (title: string, main: string, chrome = tree): string =>
+    `<html><head><title>${title}</title></head><body><header><span>Agency</span></header>${chrome}<main>${main}</main></body></html>`;
+
+  it('keeps the whole title when the page tree lists it and the h1 states it', () => {
+    const { markdown } = htmlToMarkdown(
+      page('Chapter 2 - Data Structures | Agency',
+        '<h1>Chapter 2 - Data Structures</h1><p>Arrays, lists and maps.</p>'),
+      { includeFrontmatter: false },
+    );
+    expect(h1Lines(markdown)).toEqual(['# Chapter 2 - Data Structures']);
+    expect(markdown).not.toMatch(/Agency/);
+  });
+
+  it('keeps the whole title when its only twin outside the content is a copy of the whole title', () => {
+    const { markdown } = htmlToMarkdown(
+      page('Chapter 2 - Data Structures | Agency', '<p>Arrays, lists and maps.</p>'),
+      { includeFrontmatter: false },
+    );
+    expect(h1Lines(markdown)).toEqual(['# Chapter 2 - Data Structures']);
+  });
+
+  it('keeps a title the page prints whole as its h1, brand included', () => {
+    const { markdown } = htmlToMarkdown(
+      page('Pricing - Agency', '<h1>Pricing - Agency</h1><p>Plans and prices.</p>', ''),
+      { includeFrontmatter: false },
+    );
+    expect(h1Lines(markdown)).toEqual(['# Pricing - Agency']);
+  });
+
+  it('still strips a suffix that stands alone in the chrome, beside a tree that lists the page', () => {
+    const { markdown } = htmlToMarkdown(
+      page('Getting Started - Guides | Agency', '<h1>Getting Started</h1><p>Install it and run it.</p>',
+        '<nav><a href="/guides">Guides</a><ul><li><a href="/gs">Getting Started</a></li></ul></nav>'),
+      { includeFrontmatter: false },
+    );
+    expect(h1Lines(markdown)).toEqual(['# Getting Started']);
+  });
+
+  it('still strips the brand when only a visually hidden h1 repeats the whole title', () => {
+    // The hidden h1 stands in the page header, outside the content, as on umweltbundesamt.de (T393 A/B).
+    const { markdown } = htmlToMarkdown(
+      page('Pricing | Agency', '<h2>Pricing</h2><p>Plans.</p>', '<h1 class="visuallyhidden">Pricing | Agency</h1>'),
+      { includeFrontmatter: false },
+    );
+    expect(h1Lines(markdown)).toEqual(['# Pricing']);
+  });
+
+  it('still strips the brand when a breadcrumb item and the brand only run together across elements', () => {
+    const { markdown } = htmlToMarkdown(
+      '<html><head><title>Spring Notes | Library Blog</title></head><body>' +
+        '<nav><ul><li><a href="/">Home</a></li><li><a href="/n">Spring Notes</a></li></ul></nav>' +
+        '<div><span>Library Blog</span></div><main><h2>Spring Notes</h2><p>Text.</p></main></body></html>',
+      { includeFrontmatter: false },
+    );
+    expect(h1Lines(markdown)).toEqual(['# Spring Notes']);
+  });
+
+  it('still strips the brand when the tree lists only the short page title', () => {
+    const { markdown } = htmlToMarkdown(
+      page('Chapter 2 - Data Structures | Agency', '<h1>Chapter 2 - Data Structures</h1><p>Text.</p>',
+        '<nav><ul><li><a href="/c2">Chapter 2</a></li></ul></nav>'),
+      { includeFrontmatter: false },
+    );
+    expect(h1Lines(markdown)).toEqual(['# Chapter 2 - Data Structures']);
+  });
+});
