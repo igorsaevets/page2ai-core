@@ -11,7 +11,7 @@ All notable changes to `@page2ai/core`.
   shown h1 of the page states it whole, and an element whose whole text is the title being cut is not evidence. A
   screen-reader copy of the title (a visually hidden h1) and text that only runs across elements (a breadcrumb item, then
   the site name) do not count as such statements, so a site name is still stripped there. On 1,196 pages (a production
-  sample and trafilatura's labelled set) 18 titles changed: 16 keep their subtitle (11 of them lose the extra H1), 2 now
+  sample and trafilatura's labelled set) 18 titles changed: 16 keep their subtitle (12 of them lose the extra H1), 2 now
   match the heading the page shows; the labelled main-text and boilerplate strings found are unchanged.
 
 ## 0.5.5
