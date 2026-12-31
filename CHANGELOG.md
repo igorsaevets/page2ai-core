@@ -2,6 +2,26 @@
 
 All notable changes to `@page2ai/core`.
 
+## 0.5.9
+
+- **A value or a term written as a popover's trigger keeps its text (P2A-148).** Docs and pricing pages write a value
+  with a hint, a term with its definition or a footnote marker as a button that opens a popover
+  (`<button aria-haspopup="dialog">`). Since the button rule of 0.2.1 (P2A-019) core left out every button with
+  `aria-haspopup` unless it held the whole text of its table cell or heading, and nothing in the output said so.
+  platform.claude.com's pricing page writes each price as `<button aria-haspopup="dialog">$2</button> <small>/ MTok</small>`,
+  so the Markdown read `| Claude Sonnet 5 | / MTok | / MTok |`: on 2026-12-31 nine of its table rows had a bare
+  `/ MTok` cell, two had a price without its unit (`$8 /`, the unit being the trigger), and «Claude Consumption Unit
+  ()» had lost its abbreviation. Now a dialog's trigger with letters or
+  digits of its own stays where a plain button stays: in running text or beside the words of its cell
+  (`| Claude Sonnet 5 | $2 / MTok | $10 / MTok |`). As before, menu, listbox, tree and grid openers (`aria-haspopup`
+  `true`, `menu`, `listbox`, `tree`, `grid`) stay out, a picker's label in a sentence included. A dialog's trigger also
+  stays out when it is a disclosure in a toolbar (Share, Embed), when it shows only an icon or a `?`, and when its only
+  neighbouring words are its own popup layer: Google Trends puts a closed `role="dialog"` repeating each search term
+  next to that term's button. On 1,301 saved pages the output did not change; they hold 141 dialog triggers and 290 menu,
+  listbox and `true` openers (our corpora, trafilatura's evaluation and cache pages, and 236 pages that agents opened).
+  On the pricing page 12 lines changed: 10 rows got their prices or units back and 2 their abbreviation, and no line
+  was added or doubled.
+
 ## 0.5.8
 
 - **Popup windows that a page keeps hidden until a click are left out (P2A-113).** Pages keep their popups in the HTML

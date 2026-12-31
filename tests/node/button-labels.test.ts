@@ -114,10 +114,73 @@ describe('P2A-019 review: questions, terms and labelled values stay; card action
     expect(md(page(body))).toBe(expected);
   });
 
+  it('3,000 sibling popover triggers in running text render in linear time', () => {
+    const many = '<p>Rates: ' + Array.from({ length: 3000 }, (_, i) => `<span><button aria-haspopup="dialog">$${i}</button></span>`).join(' ') + ' per MTok.</p>';
+    const t = performance.now();
+    expect(md(page(many))).toContain('$2999 per MTok.');
+    expect(performance.now() - t).toBeLessThan(1500);
+  });
+
   it('3,000 sibling buttons render in linear time', () => {
     const many = '<p>' + Array.from({ length: 3000 }, (_, i) => `<span><button>b${i}</button></span>`).join('') + '</p>';
     const t = performance.now();
     md(page(many));
     expect(performance.now() - t).toBeLessThan(1500); // 0.2.1: 4 to 5 s on the T144 machine, this build: 50 ms
+  });
+});
+
+// P2A-148: platform.claude.com writes each price as a popover's trigger beside its unit, and 0.5.8 dropped every such
+// value (`| Claude Sonnet 5 | / MTok | / MTok |`; on 2026-12-31 nine rows of the pricing page had a bare `/ MTok` cell and
+// "Claude Consumption Unit ()" lost its abbreviation). A trigger of a dialog (aria-haspopup="dialog") with letters or
+// digits of its own, in running text or beside its cell's words, is the page's text; menus, pickers, toolbars, info
+// icons and a popup layer's own words stay out (each shape below fails a mutant of the rule: T409).
+describe('P2A-148: a popover\'s trigger that holds a value or a term stays', () => {
+  it.each([
+    ['a price beside its unit in a table cell (the bug file repro)',
+      '<table><tr><th>Model</th><th>Input</th></tr><tr><td>A</td><td><div><span><button type="button" aria-haspopup="dialog" '
+        + 'aria-expanded="false" class="inline cursor-help underline decoration-dotted">$2</button></span> <small>/ MTok</small></div></td></tr></table>',
+      '| Model | Input |\n| --- | --- |\n| A | $2 / MTok |'],
+    ['the unit written as the trigger (Base UI, the same page\'s Fable rows printed `$8 /`)',
+      '<table><tr><th>Model</th><th>Input</th></tr><tr><td>A</td><td><div>$8<!-- --> <small>/ <button type="button" data-base-ui-click-trigger="" '
+        + 'aria-haspopup="dialog" aria-expanded="false">MTok</button></small></div></td></tr></table>',
+      '| Model | Input |\n| --- | --- |\n| A | $8 / MTok |'],
+    ['a price in running text', '<p>Price <button type="button" aria-haspopup="dialog">$2</button> per MTok.</p>', 'Price $2 per MTok.'],
+    ['a value named otherwise for screen readers', '<p>Price <button aria-haspopup="dialog" aria-label="Show price details">$2</button> per MTok.</p>',
+      'Price $2 per MTok.'],
+    ['a term with a definition popover (the pricing page\'s CCU)',
+      '<table><tr><th>Billing unit</th><td>Claude Consumption Unit (<button aria-haspopup="dialog" aria-expanded="false" aria-controls="p1">CCU</button>)</td></tr></table>',
+      '| Billing unit | Claude Consumption Unit (CCU) |\n| --- | --- |'],
+  ])('%s', (_label, body, expected) => {
+    expect(md(page(body))).toBe(expected);
+  });
+});
+
+describe('P2A-148: menus, pickers, toolbars, info icons and popup layers stay out', () => {
+  it.each([
+    ['dialog triggers that are disclosures, in a toolbar beside a link',
+      '<div><button aria-haspopup="dialog" aria-expanded="false">Share</button><button aria-haspopup="dialog" aria-expanded="false">Embed</button>'
+        + '<a href="/edit">Edit this page</a></div><p>Body.</p>', '[Edit this page](https://example.test/edit)\n\nBody.'],
+    ['a menu opener beside words in a table cell',
+      '<table><tr><th>Name</th><th>Owner</th></tr><tr><td>Alpha</td><td>Kim <button aria-haspopup="menu" aria-expanded="false">More</button></td></tr></table>',
+      '| Name | Owner |\n| --- | --- |\n| Alpha | Kim |'],
+    ['a menu opener (aria-haspopup="true") in a sentence', '<p>Sort the list <button aria-haspopup="true">Newest first</button> or by name.</p>',
+      'Sort the list or by name.'],
+    ['a picker (listbox) in a sentence', '<p>Read this page in <button aria-haspopup="listbox">English</button> or switch.</p>',
+      'Read this page in or switch.'],
+    ['a ? and an icon-font info button beside a column\'s name',
+      '<table><tr><th>Batch <button aria-haspopup="dialog">?</button></th><th>Cache <button aria-haspopup="dialog" aria-label="About caching">'
+        + '<span class="icon">&#xE88E;</span></button></th></tr><tr><td>1</td><td>2</td></tr></table>', '| Batch | Cache |\n| --- | --- |\n| 1 | 2 |'],
+    ['a trigger whose only neighbouring words are its own closed dialog (Google Trends)',
+      '<table><tr><th>Term</th></tr><tr><td><div><span><button aria-expanded="false" aria-haspopup="dialog"><span>tennessee vs lsu</span></button>'
+        + '<div role="dialog" aria-hidden="true" aria-label="Search term details"><div>tennessee vs lsu</div><div>Search term</div></div></span></div></td></tr></table>',
+      '| Term |\n| --- |\n| tennessee vs lsu Search term |'],
+    ['a trigger beside its open <dialog>', '<div><span><button aria-haspopup="dialog">Details</button><dialog open>Shipping takes two days.</dialog></span></div>',
+      'Shipping takes two days.'],
+    ['a dialog trigger right before a panel is not an accordion question',
+      '<button aria-haspopup="dialog">Sign in</button><div class="panel"><p>Welcome back.</p></div>', 'Welcome back.'],
+    ['an Ask-the-docs trigger alone in its block (docs.docker.com)',
+      '<div><button type="button" aria-haspopup="dialog"><span>Ask Docker</span><span>Get an answer</span></button></div><p>Body.</p>', 'Body.'],
+  ])('%s', (_label, body, expected) => {
+    expect(md(page(body))).toBe(expected);
   });
 });
