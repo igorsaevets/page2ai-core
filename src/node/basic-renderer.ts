@@ -1211,8 +1211,16 @@ const isAriaHidden = (el: Element): boolean => (el.getAttribute('aria-hidden') |
 //   heading (`<button class="accordion">Question?</button><div class="panel"><p>Answer.</p></div>`, the W3Schools
 //   accordion; T144, the T143 panel's shapes);
 // - the selected tab of a tab list whose panels the tab discovery did not find: it names the panel the page shows,
-//   while the other tabs name panels that are not in it ("cURL CLI Python ... Ruby" above one Python sample).
-// A menu, listbox or dialog opener (aria-haspopup) is a control even when it is a disclosure.
+//   while the other tabs name panels that are not in it ("cURL CLI Python ... Ruby" above one Python sample);
+// - a value, a term or a footnote marker with a hint: a popover's trigger (aria-haspopup="dialog") with letters or digits
+//   of its own, in running text or beside the words of its cell, as a plain button there is. platform.claude.com's prices
+//   are `<button aria-haspopup="dialog">$2</button> <small>/ MTok</small>` in a cell, and 0.5.8 printed `| / MTok |`
+//   (P2A-148). Not as a disclosure or an accordion question, and not with an icon or a `?` alone: a Share or Embed
+//   dialog's trigger in a toolbar and an info icon beside a column's name stay out. The words of a popup layer beside
+//   it are not running text (hasProse): Google Trends' term buttons sit next to closed dialogs repeating the term.
+// A menu, listbox, tree or grid opener (aria-haspopup true, menu, listbox, tree or grid) is a control even when it is a
+// disclosure or stands in running text: its label names the menu or shows the option picked ("Newest first", "cURL",
+// GitHub's "Code"); on the T409 corpus and live sample (1,301 pages, 290 such buttons) none in running text was content.
 const BLOCK_IN_BUTTON = 'h1, h2, h3, h4, h5, h6, p, ul, ol, dl, table, pre, code, blockquote';
 const LABEL_BOX = 'td, th, h1, h2, h3, h4, h5, h6, dt, [role="heading"]';
 const isControlButton = (el: Element, opts: RenderOpts): boolean => {
@@ -1222,7 +1230,10 @@ const isControlButton = (el: Element, opts: RenderOpts): boolean => {
   const box = el.closest(LABEL_BOX);
   if (box && !boxHasWords(box, opts)) return false;
   if ((el.getAttribute('role') || '').toLowerCase() === 'tab') return !isSelectedTab(el);
-  if ((el.getAttribute('aria-haspopup') || 'false').toLowerCase() !== 'false') return true;
+  const popup = (el.getAttribute('aria-haspopup') || '').trim().toLowerCase();
+  if (popup && popup !== 'false') {
+    return popup !== 'dialog' || !(/[\p{L}\p{N}]/u.test(visibleLabel(el, opts)) && runOf(el, opts).prose);
+  }
   if (el.hasAttribute('aria-expanded') || namesItsLabel(el, opts)) return false;
   const run = runOf(el, opts);
   if (run.words) return false;
@@ -1238,6 +1249,18 @@ const hasWords = (n: Node, opts: RenderOpts, links: boolean): boolean => {
   return [...e.childNodes].some((c) => hasWords(c, opts, links));
 };
 
+// Letters or digits outside buttons, links and popup layers (a popup role, a <dialog>): the words of the sentence or cell
+// around a button. A popup's own layer often sits right after its trigger and repeats its label: Google Trends puts a
+// closed role="dialog" with the trigger's search term next to each term's button (T409, the T287 live sample).
+const hasProse = (n: Node, opts: RenderOpts): boolean => {
+  if (n.nodeType === 3 /* TEXT_NODE */) return /[\p{L}\p{N}]/u.test(n.textContent || '');
+  if (n.nodeType !== 1 /* ELEMENT_NODE */) return false;
+  const e = n as Element;
+  if (e.tagName === 'BUTTON' || e.tagName === 'A' || e.tagName === 'DIALOG' || SKIP_TAGS.has(e.tagName) || underHiddenAttr(e, opts)) return false;
+  if (POPUP_ROLES.has((e.getAttribute('role') || '').toLowerCase())) return false;
+  return [...e.childNodes].some((c) => hasProse(c, opts));
+};
+
 // Letters or digits anywhere in a node, buttons and links included; skipped and hidden elements left out.
 const anyWords = (n: Node, opts: RenderOpts): boolean => {
   if (n.nodeType === 3 /* TEXT_NODE */) return /[\p{L}\p{N}]/u.test(n.textContent || '');
@@ -1247,12 +1270,8 @@ const anyWords = (n: Node, opts: RenderOpts): boolean => {
   return [...e.childNodes].some((c) => anyWords(c, opts));
 };
 
-// The accessible name is an action on the visible label, written "<action>: <label>"; the label holds a letter and leaves
-// out aria-hidden parts (neon's `$` prompt). Not "Copy page" named "Copy page", not MUI's pagination ("Go to page 2" on
-// a button showing 2) and not "Click to copy" on a "Copy" button: no colon before the label.
-const namesItsLabel = (el: Element, opts: RenderOpts): boolean => {
-  const name = collapseWs(el.getAttribute('aria-label') || '').trim().toLowerCase();
-  if (!name) return false;
+// The text a button shows: skipped, hidden and aria-hidden parts left out, as the renderer leaves them out inside a button.
+const visibleLabel = (el: Element, opts: RenderOpts): string => {
   let s = '';
   const walk = (n: Node): void => {
     if (n.nodeType === 3 /* TEXT_NODE */) { s += n.textContent || ''; return; }
@@ -1262,7 +1281,16 @@ const namesItsLabel = (el: Element, opts: RenderOpts): boolean => {
     for (const c of e.childNodes) walk(c);
   };
   for (const c of el.childNodes) walk(c);
-  const label = collapseWs(s).trim().toLowerCase();
+  return collapseWs(s).trim();
+};
+
+// The accessible name is an action on the visible label, written "<action>: <label>"; the label holds a letter and leaves
+// out aria-hidden parts (neon's `$` prompt). Not "Copy page" named "Copy page", not MUI's pagination ("Go to page 2" on
+// a button showing 2) and not "Click to copy" on a "Copy" button: no colon before the label.
+const namesItsLabel = (el: Element, opts: RenderOpts): boolean => {
+  const name = collapseWs(el.getAttribute('aria-label') || '').trim().toLowerCase();
+  if (!name) return false;
+  const label = visibleLabel(el, opts).toLowerCase();
   // endsWithLetteredColon is `/\p{L}.*:\s*$/u.test` in one pass; the regex took seconds on a long aria-label (T241).
   return /\p{L}/u.test(label) && name.endsWith(label) && endsWithLetteredColon(name.slice(0, name.length - label.length));
 };
@@ -1272,8 +1300,9 @@ const namesItsLabel = (el: Element, opts: RenderOpts): boolean => {
 // links, is not a sentence), its word-bearing pieces (each button, link and text node once, capped at 2) and the block
 // right after it. Computed once per container and render: a picker or toolbar of thousands of sibling buttons scanned
 // its whole run for each button, and 3,000 such buttons took 1.1 to 5.7 s in 0.2.1 (0.2.0: 33 to 62 ms; T144).
-type Run = { words: boolean; pieces: number; next: Node | null };
-const NO_RUN: Run = { words: false, pieces: 0, next: null };
+// `prose`: words outside popup layers too (hasProse), what a popover's trigger needs around it to count as content.
+type Run = { words: boolean; prose: boolean; pieces: number; next: Node | null };
+const NO_RUN: Run = { words: false, prose: false, pieces: 0, next: null };
 let ownTextCache = new WeakMap<Element, boolean>();
 let runCache = new WeakMap<Element, Map<Node, Run>>();
 let boxCache = new WeakMap<Element, boolean>();
@@ -1460,9 +1489,12 @@ const runsOf = (box: Element, opts: RenderOpts): Map<Node, Run> => {
       run = null;
       continue;
     }
-    if (!run) run = { words: false, pieces: 0, next: null };
+    if (!run) run = { words: false, prose: false, pieces: 0, next: null };
     at.set(n, run);
-    if (!run.words && hasWords(n, opts, false)) run.words = true;
+    if (!run.prose && hasWords(n, opts, false)) {
+      run.words = true;
+      if (hasProse(n, opts)) run.prose = true;
+    }
     if (run.pieces < 2) run.pieces = Math.min(2, run.pieces + pieces(n, opts));
   }
   runCache.set(box, at);
