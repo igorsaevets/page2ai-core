@@ -9,7 +9,7 @@ import type { ExtractorConfig } from './types.js';
 // in @page2ai/mcp, caught T51) — never add another literal. This copy itself drifted at 0.1.9
 // (frontmatter said 0.1.8 in live ChatGPT output); tests/shared/version-sync.test.ts now fails
 // the suite whenever the two copies disagree.
-export const CORE_VERSION = '0.5.9';
+export const CORE_VERSION = '0.6.0';
 
 // Indent constant: 3 spaces for CommonMark-compatible nested lists.
 export const INDENT = '   ';
@@ -47,6 +47,12 @@ export const DEFAULTS: ExtractorConfig = {
   includePseudoBeforeText: true,
   includePseudoAfterText: false,
   extractTabs: true,
+  // BL-134 (T419): docs pages with 10-language CodeGroups now default to
+  // opening one language per group + a footer. Set tabsMode:'all' to get the
+  // pre-T419 behaviour (every button clicked).
+  tabsMode: 'preferred',
+  tabsPreferredLanguages: ['python', 'typescript', 'javascript'],
+  tabsInclude: [],
   tabClickWaitMs: 700,
   tabSettleMs: 250,
   maxTabGroups: 30,
