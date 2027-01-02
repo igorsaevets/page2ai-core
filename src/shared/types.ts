@@ -13,6 +13,16 @@ export type AutoProfile = ProfileName | 'auto';
 export type InteractionMode = 'none' | 'safe-tabs-and-details' | 'aggressive';
 export type LazyLoadMode = 'none' | 'safe' | 'full';
 export type TabPanelStrategy = 'safe' | 'balanced' | 'aggressive';
+// BL-134 (T419): tabs mode lets the caller pay for what it reads.
+// - 'preferred': per group, open the first language in tabsPreferredLanguages
+//   whose button exists; fall back to the group's active button. Also open
+//   each entry of tabsInclude whose button exists. Other tabs are skipped
+//   and a footer names them so the agent can re-request.
+// - 'active': no click; capture whatever tab is selected on page load.
+// - 'all': click every non-unsafe button (pre-T419 default).
+// An OS-like label (Windows/macOS/Linux/Response/Request) is never filtered
+// here; the docs profile keeps reading those groups in full.
+export type TabsMode = 'preferred' | 'active' | 'all';
 export type VisualMarkersMode = 'none' | 'important-only' | 'all';
 export type StructuredDataPosition = 'never-emit' | 'before-content' | 'after-content';
 export type OutputMode = 'clean' | 'debug';
@@ -52,6 +62,16 @@ export interface ExtractorConfig {
   includePseudoBeforeText: boolean;
   includePseudoAfterText: boolean;
   extractTabs: boolean;
+  // BL-134 (T419): preferred-language mode. Default 'preferred' so a docs
+  // page with a 10-language CodeGroup returns one language + a footer, not ten.
+  tabsMode: TabsMode;
+  // Ordered preference: first match wins. Compared case- and punctuation-
+  // insensitive; normalized aliases cover 'C#'→'csharp', 'Node.js'→'nodejs',
+  // 'cURL'→'curl', 'JS/TS'→'javascript'/'typescript'.
+  tabsPreferredLanguages: string[];
+  // Extra buttons the caller wants opened together with the preferred one
+  // (same normalization). Ignored in 'active'/'all' modes.
+  tabsInclude: string[];
   tabClickWaitMs: number;
   tabSettleMs: number;
   maxTabGroups: number;

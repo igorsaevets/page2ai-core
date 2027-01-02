@@ -2,6 +2,20 @@
 
 All notable changes to `@page2ai/core`.
 
+## 0.6.0 - 2027-01-01
+
+- **Tab groups now filter by language instead of dumping every panel (BL-134 / T419).** Three new config fields in
+  `ExtractorConfig` drive a per-extraction tab-filter contract: `tabsMode` (`'preferred'` | `'active'` | `'all'`,
+  default `'preferred'`), `tabsPreferredLanguages` (default `['python', 'typescript', 'javascript']`) and
+  `tabsInclude` (default `[]`). `'preferred'` picks the first-match preferred button per group, plus any
+  `tabsInclude` entry; `'active'` reads only the tab selected on load; `'all'` keeps the pre-0.6.0 behaviour. On a
+  Mintlify CodeGroup with 10 languages a single call to the extension now returns ~46% less output (measured on
+  docs.claude.com/Batches, 106,184 → ~58K bytes) while naming the skipped tabs in a machine-readable footer, so an
+  agent can re-request a different language without reading its code. The Node (html) path has no DOM to click, so
+  the same three fields ride through `resolveConfig` unchanged; the extension honours them when the MCP server
+  forwards them. OS-flavoured labels (`Windows` / `macOS` / `Linux` / `Response` / `Request`) are NEVER filtered
+  here; only the renderer of the group decides whether a CodeGroup-style language list applies.
+
 ## 0.5.9
 
 - **A value or a term written as a popover's trigger keeps its text (P2A-148).** Docs and pricing pages write a value
